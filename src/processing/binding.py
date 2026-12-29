@@ -35,12 +35,19 @@ def _layout(cfg):
     return blocks, ins, outs
 
 
-def _key(ir):
+def _origin(ir):
     meta = ir["metadata"]
+    return meta.get("origin_ref") or meta.get("source_instruction", ir["draft_instruction_id"])
+
+
+def _key(ir, instructions):
+    # Splitting a block can give several dispatches the same source exit.
+    # Each outcome belongs to the action that produced it.
+    if outcome := ir["metadata"].get("outcome_dispatch"):
+        return "outcome_dispatch", _origin(instructions[outcome["producer"]])
     # A split can move the instruction or add an error result. Neither
     # changes the source rule; synthetic transfers still have distinct roles.
-    return (meta.get("origin_ref") or meta.get("source_instruction", ir["draft_instruction_id"]),
-            ir["opcode"], len(ir["inputs"]) if ir["opcode"] == "dispatch" else None)
+    return _origin(ir), ir["opcode"], len(ir["inputs"]) if ir["opcode"] == "dispatch" else None
 
 
 def _actions(instructions, copies):
@@ -127,21 +134,22 @@ def bind_rules(value, before, after, files, gaps=(), *, rejected_owners=None):
     copies = template_instances(before)
     for k, ir in old.items():
         if k not in copies:
-            by_source.setdefault(_key(ir), k)
+            by_source.setdefault(_key(ir, old), k)
     instances = template_instances(after)
+    keys = {k: _key(ir, new) for k, ir in new.items()}
     prior = _actions(old, copies)
     for ref, dest in _actions(new, instances).items():
         prev = prior.get(ref)
-        if dest and prev and _key(new[dest]) not in by_source and _ports(old[prev]) == _ports(new[dest]):
-            by_source[_key(new[dest])] = prev
+        if dest and prev and keys[dest] not in by_source and _ports(old[prev]) == _ports(new[dest]):
+            by_source[keys[dest]] = prev
     auto = program_processing_controls(after, files)
     reserved = deferred_ports(after)
     src, sin, sout = _layout(before)
     dst, din, dout = _layout(after)
     ids, rows, bindings = {}, {}, defaultdict(list)
     originals = value["ir_semantics"]
-    for k, ir in new.items():
-        prev = by_source.get(_key(ir))
+    for k, key in keys.items():
+        prev = by_source.get(key)
         if not prev or k in reserved:
             continue
         bindings[prev].append(k)
@@ -198,7 +206,9 @@ def bind_rules(value, before, after, files, gaps=(), *, rejected_owners=None):
     rejected = [{**gap, "instruction_id": k} for gap in gaps for k in bindings[gap["instruction_id"]]
                 if k not in auto]
     if rejected_owners is not None:
-        rejected_owners.update({g["instruction_id"]: by_source[_key(new[g["instruction_id"]])] for g in rejected})
+        for gap in rejected:
+            k = gap["instruction_id"]
+            rejected_owners[k] = by_source[keys[k]]
     return result, rejected
 
 

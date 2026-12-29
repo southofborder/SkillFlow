@@ -28,10 +28,10 @@ def _explicit_cases(group, error_index, locations):
 
 
 def _member_failures(segments):
-    """Keep the explicit per-member alternatives. Only completion leaves the map."""
-    if len(segments) != 1 or segments[0].get("kind") != "for_each":
+    """Pure preparation runs once. Only completion leaves the member scope."""
+    if not segments or segments[-1].get("kind") != "for_each" or not _pure_values(segments[:-1]):
         return None
-    loop = segments[0]
+    loop = segments[-1]
     if _pure_values(loop["body"]):
         return loop["collection"]
     if len(loop["body"]) != 1 or loop["body"][0].get("kind") != "cases":
@@ -57,7 +57,7 @@ def _member_failures(segments):
 def _pure_values(segments):
     for step in segments:
         if "cases" in step:
-            if "outcome" in step or any((c.get("guard") and c["disposition"] == "throw")
+            if "outcome" in step or any(c["disposition"] == "throw"
                     or not _pure_values(c.get("segments", ())) for c in step["cases"]):
                 return False
         elif (step.get("mode") == "model" or "ops" not in step

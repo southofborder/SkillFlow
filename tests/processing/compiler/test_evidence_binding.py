@@ -12,7 +12,7 @@ from skillflow.processing.compiler.controls import program_processing_controls
 from skillflow.processing.units.evidence import bind_evidence
 
 
-def example(repeat):
+def example(repeat, paired=False):
     name = "skill/plan.md"
     text = "Receive a query.\nClean it.\nAsk a service.\nFormat its reply.\nReturn it."
     rows = [
@@ -23,6 +23,10 @@ def example(repeat):
         dict(ref="format", inputs=["reply"], outputs=["formatted"], source=[name, 4]),
         {"return": ["formatted"], "source": [name, 5]},
     ]
+    if paired:
+        # Splitting one source block creates distinct dispatches with the same exit reference.
+        text = text.replace("Format its reply.", "Ask a service to format its reply.")
+        rows[-2]["on_throw"] = "propagate"
     if repeat:
         text += "\nLook up A and B, then return the second reply."
         rows = [dict(label="main", source=[name, 6]),
@@ -33,25 +37,28 @@ def example(repeat):
                                  require_local_definitions=True, defer_calls=True)
     assert graph.cfg, graph.gaps
     instructions = cfg_instructions(graph.cfg)
-    dispatch, = [k for k, row in instructions.items() if row["metadata"].get("outcome_dispatch")]
-    call = instructions[dispatch]["metadata"]["outcome_dispatch"]["producer"]
+    dispatches = {row["metadata"]["outcome_dispatch"]["producer"]: k for k, row in instructions.items()
+                  if row["metadata"].get("outcome_dispatch")}
     cite = dict(file=name, start_line=3, end_line=3, reason="Send the query.")
-    evidence = [cite, dict(target=dict(instruction_id=call, side="output", index=0), reason="Reply."),
-                dict(target=dict(instruction_id=dispatch, path=["metadata", "outcome_dispatch"]),
-                     reason="Select successful or exceptional completion.")]
     authored = instructions.keys() - program_processing_controls(graph.cfg, {name: text}).keys() - deferred_ports(graph.cfg)
     rules = {k: dict(mode="model", outputs=["v"], relations=[
         dict(output="v", depends=[dict(input_index=0, property="value")])]) for k in authored}
-    rules[call] = dict(mode="local", inputs=[0, dict(name="v", response=0)], outputs=["v"],
-                       effects=[dict(kind="deliver", target="remote", fields=[0])], evidences=evidence)
+    for call, dispatch in dispatches.items():
+        evidence = [dict(**instructions[call]["metadata"]["source_span"], reason="Service request."),
+                    dict(target=dict(instruction_id=call, side="output", index=0), reason="Reply."),
+                    dict(target=dict(instruction_id=dispatch, path=["metadata", "outcome_dispatch"]),
+                         reason="Select successful or exceptional completion.")]
+        rules[call] = dict(mode="local", inputs=[0, dict(name="v", response=0)], outputs=["v"],
+                           effects=[dict(kind="deliver", target="remote", fields=[0])], evidences=evidence)
     raw = dict(ir_semantics=rules, locations=dict(remote=dict(kind="remote", name="service", evidences=[cite])))
     material = dict(cfg=graph.cfg, source={"files": [dict(path="plan.md", content=text)]}, require_processing_records=True)
-    return graph.facts, material, raw, call
+    return graph.facts, material, raw, next(iter(dispatches))
 
 
-@pytest.mark.parametrize("repeat", [False, True])
-def test_citations_follow_output_and_neighboring_dispatch(repeat):
-    facts, material, raw, owner = example(repeat)
+@pytest.mark.parametrize("repeat,paired", [(False, False), (True, False), (False, True), (True, True)],
+                         ids=["False", "True", "paired", "paired-repeated"])
+def test_citations_follow_output_and_neighboring_dispatch(repeat, paired):
+    facts, material, raw, owner = example(repeat, paired)
     before = material["cfg"]
     selected = validate_fragment("processing", raw, material, validation_gaps=definition_scope(before))
     original = deepcopy(selected)
@@ -60,7 +67,12 @@ def test_citations_follow_output_and_neighboring_dispatch(repeat):
     instructions = cfg_instructions(after)
     calls = {v["metadata"]["outcome_dispatch"]["producer"]: k for k, v in instructions.items()
              if v["metadata"].get("outcome_dispatch")}
-    assert len(calls) == (2 if repeat else 1) and owner not in calls
+    assert len(calls) == (2 if repeat else 1) * (2 if paired else 1)
+    if paired:
+        exits = [instructions[k]["metadata"] for k in calls.values()]
+        assert len({m.get("origin_ref") or m["source_instruction"] for m in exits}) == 1
+    else:
+        assert owner not in calls
     for call, dispatch in calls.items():
         citations = bound["ir_semantics"][call]["evidences"]
         port, branch = [e["target"] for e in citations if "target" in e]

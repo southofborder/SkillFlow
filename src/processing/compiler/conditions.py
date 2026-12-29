@@ -162,6 +162,11 @@ def normalize_choices(ir, segments, arrays, evidence):
                         guard.update(path=path[:-1], property="cardinality")
                 walk(case.get("segments", []), aliases.copy())
             if "body" in step:
+                # A whole copy preserves the actual members, including an empty list.
+                # A projection or a derived batch must keep its own collection.
+                ref, path = _subject(step["collection"], [], aliases)
+                if not path:
+                    step["collection"] = ref
                 walk(step["body"], aliases.copy())
 
     aliases = {}
