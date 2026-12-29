@@ -1,0 +1,86 @@
+"""CFG evidence follows the operation through compaction and each invocation."""
+from copy import deepcopy
+
+import pytest
+
+from skillflow.cfg.construction.facts import assemble_graph_facts
+from skillflow.cfg.ir.references import cfg_instructions, resolve_cfg_target
+from skillflow.common.validation import StructuralValidationError
+from skillflow.processing.assembly.fragments import validate_fragment
+from skillflow.processing.binding import definition_scope, deferred_ports, execution_processing
+from skillflow.processing.compiler.controls import program_processing_controls
+from skillflow.processing.units.evidence import bind_evidence
+
+
+def example(repeat):
+    name = "skill/plan.md"
+    text = "Receive a query.\nClean it.\nAsk a service.\nFormat its reply.\nReturn it."
+    rows = [
+        dict(label="lookup", function=dict(public=not repeat, params=["q"]), source=[name, 1]),
+        dict(ref="clean", inputs=["q"], outputs=["x"], source=[name, 2]),
+        dict(jump="service"), dict(label="service", source=[name, 3]),
+        dict(ref="ask", inputs=["x"], outputs=["reply"], source=[name, 3], on_throw="propagate"),
+        dict(ref="format", inputs=["reply"], outputs=["formatted"], source=[name, 4]),
+        {"return": ["formatted"], "source": [name, 5]},
+    ]
+    if repeat:
+        text += "\nLook up A and B, then return the second reply."
+        rows = [dict(label="main", source=[name, 6]),
+                dict(ref="one", local_entry="lookup", inputs=[dict(literal="A")], outputs=["a"], source=[name, 6]),
+                dict(ref="two", local_entry="lookup", inputs=[dict(literal="B")], outputs=["b"], source=[name, 6]),
+                {"return": ["b"], "source": [name, 6]}, *rows]
+    graph = assemble_graph_facts(dict(entry=rows[0]["label"], instructions=rows), files={name: text},
+                                 require_local_definitions=True, defer_calls=True)
+    assert graph.cfg, graph.gaps
+    instructions = cfg_instructions(graph.cfg)
+    dispatch, = [k for k, row in instructions.items() if row["metadata"].get("outcome_dispatch")]
+    call = instructions[dispatch]["metadata"]["outcome_dispatch"]["producer"]
+    cite = dict(file=name, start_line=3, end_line=3, reason="Send the query.")
+    evidence = [cite, dict(target=dict(instruction_id=call, side="output", index=0), reason="Reply."),
+                dict(target=dict(instruction_id=dispatch, path=["metadata", "outcome_dispatch"]),
+                     reason="Select successful or exceptional completion.")]
+    authored = instructions.keys() - program_processing_controls(graph.cfg, {name: text}).keys() - deferred_ports(graph.cfg)
+    rules = {k: dict(mode="model", outputs=["v"], relations=[
+        dict(output="v", depends=[dict(input_index=0, property="value")])]) for k in authored}
+    rules[call] = dict(mode="local", inputs=[0, dict(name="v", response=0)], outputs=["v"],
+                       effects=[dict(kind="deliver", target="remote", fields=[0])], evidences=evidence)
+    raw = dict(ir_semantics=rules, locations=dict(remote=dict(kind="remote", name="service", evidences=[cite])))
+    material = dict(cfg=graph.cfg, source={"files": [dict(path="plan.md", content=text)]}, require_processing_records=True)
+    return graph.facts, material, raw, call
+
+
+@pytest.mark.parametrize("repeat", [False, True])
+def test_citations_follow_output_and_neighboring_dispatch(repeat):
+    facts, material, raw, owner = example(repeat)
+    before = material["cfg"]
+    selected = validate_fragment("processing", raw, material, validation_gaps=definition_scope(before))
+    original = deepcopy(selected)
+    after, bound, gaps = execution_processing(before, facts, selected, material["source"])
+    assert not gaps and selected == original
+    instructions = cfg_instructions(after)
+    calls = {v["metadata"]["outcome_dispatch"]["producer"]: k for k, v in instructions.items()
+             if v["metadata"].get("outcome_dispatch")}
+    assert len(calls) == (2 if repeat else 1) and owner not in calls
+    for call, dispatch in calls.items():
+        citations = bound["ir_semantics"][call]["evidences"]
+        port, branch = [e["target"] for e in citations if "target" in e]
+        assert port == dict(instruction_id=call, side="output", index=0)
+        assert branch["instruction_id"] == dispatch
+        assert resolve_cfg_target(branch, after)["value"]["producer"] == call
+
+
+def test_incorrect_original_port_still_fails_definition_validation():
+    _, material, raw, owner = example(False)
+    raw["ir_semantics"][owner]["evidences"][1]["target"]["index"] = 9
+    with pytest.raises(StructuralValidationError) as error:
+        validate_fragment("processing", raw, material, validation_gaps=definition_scope(material["cfg"]))
+    assert any(d["code"] == "evidence_target" for d in error.value.diagnostics)
+
+
+def test_shared_citation_moves_once_and_literal_payload_is_opaque():
+    cite = dict(target=dict(instruction_id="old", path=[]))
+    payload = dict(evidences=[deepcopy(cite)])
+    row = dict(evidences=[cite], segments=[dict(evidences=[cite])], value=dict(kind="literal", value=payload))
+    bind_evidence(row, {"old": "next", "next": "last"})
+    assert cite["target"]["instruction_id"] == "next"
+    assert payload["evidences"][0]["target"]["instruction_id"] == "old"

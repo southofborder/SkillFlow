@@ -11,6 +11,7 @@ from skillflow.common.source.evidence import SourceRef, json_pointer, resolve_po
 from skillflow.common.validation import StructuralValidationError, schema_error, structural_error
 from skillflow.processing.contracts.inputs import unspecific_gap_reason
 from skillflow.processing.generation.correction import gap_positions, merge_slots
+from skillflow.processing.units.evidence import cfg_evidence_targets
 
 
 IDENTITY = "skillflow-processing-revision-scope-v5"
@@ -106,20 +107,6 @@ def _same_target(cfg_before, cfg_after, target):
     return before["kind"] == after["kind"] and before["value"] == after["value"]
 
 
-def _cfg_evidence(value):
-    if isinstance(value, dict):
-        if value.get("kind") == "literal" or value.get("op") == "literal":
-            return
-        for key, child in value.items():
-            if key == "evidences":
-                yield from (row["target"] for row in child if isinstance(row, dict) and "target" in row)
-            else:
-                yield from _cfg_evidence(child)
-    elif isinstance(value, list):
-        for child in value:
-            yield from _cfg_evidence(child)
-
-
 def processing_slot_obligations(ir, record, locations, expressions):
     """List obligations at physical wire coordinates; never descend into literal contents."""
     from skillflow.processing.contracts.inputs import required_contract_kind
@@ -213,14 +200,14 @@ def processing_scope(old_cfg, new_cfg, findings, prior_processing, validation_ga
     changed = _changed_instructions(old_cfg, new_cfg)
     records, gaps = prior_processing["ir_semantics"], prior_processing.get("processing_gaps", [])
     for location in prior_processing.get("locations", {}).values():
-        if any(not _same_target(old_cfg, new_cfg, target) for target in [*location.get("operand_refs", []), *_cfg_evidence(location)]):
+        if any(not _same_target(old_cfg, new_cfg, target) for target in [*location.get("operand_refs", []), *cfg_evidence_targets(location)]):
             return None
     for expression in prior_processing.get("expressions", []):
         if (expression["target"].get("instruction_id") in changed
-                or any(not _same_target(old_cfg, new_cfg, target) for target in [expression["target"], *_cfg_evidence(expression)])):
+                or any(not _same_target(old_cfg, new_cfg, target) for target in [expression["target"], *cfg_evidence_targets(expression)])):
             return None
     changed.update(ir for ir, record in records.items()
-                   if any(not _same_target(old_cfg, new_cfg, target) for target in _cfg_evidence(record)))
+                   if any(not _same_target(old_cfg, new_cfg, target) for target in cfg_evidence_targets(record)))
     affected = _downstream(_data_consumers(old_cfg, new_cfg), changed)
     located, source_rechecks, unresolved = defaultdict(list), defaultdict(list), []
     for finding in findings:

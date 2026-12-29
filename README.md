@@ -4,6 +4,8 @@ SkillFlow 静态分析同时包含自然语言和程序代码的 Skill。它将�
 
 本版本提供分析器源码、构建配置和自包含测试。在另一台电脑上验证安装只需本页列出的工具。无需模型密钥、业务账户或额外样本。首次下载代码、依赖和工具链需要联网。
 
+本次 0.3.0 补丁使计算证据随基本块合并、调用展开及异常分派重新定位。使用下文的实现指纹核对补丁。原始 `v0.3.0` 标签保留首次发布的代码，供追溯已有实验。
+
 ## 在另一台 Windows 电脑上安装
 
 以下命令在同一个 PowerShell 窗口依次运行。先安装 Git、带 `py` 启动器的 Python 3.12、带 npm 的 Node.js 24，以及 Lean 工具链管理器 elan。如果已经有 Lean 4.33.1 官方发行包，也可以直接把其中包含 `lean.exe` 和 `lake.exe` 的 `bin` 目录加入 PATH，跳过 elan 安装工具链的步骤。
@@ -17,13 +19,12 @@ git --version
 py -3.12 --version
 node --version
 npm.cmd --version
-git clone --depth 1 --single-branch --branch v0.3.0 https://github.com/southofborder/SkillFlow.git SkillFlow-0.3.0
+git clone --depth 1 --single-branch --branch main https://github.com/southofborder/SkillFlow.git SkillFlow-0.3.0
 Set-Location .\SkillFlow-0.3.0
-git describe --tags --exact-match HEAD
 git rev-parse HEAD
 ~~~
 
-第一条 Git 核对命令应输出 `v0.3.0`。使用标签检出时出现 `detached HEAD` 提示是正常现象。多台电脑应核对最后一行提交号一致。
+多台电脑应核对最后一行提交号一致。已有原版工作区可先停止运行，确认 `git status --short` 无输出，再执行 `git fetch origin main` 和 `git switch --detach FETCH_HEAD`。已采用可编辑安装且依赖未变时，直接执行第 4 步。
 
 ### 2. 安装 Python 包和 TypeScript
 
@@ -74,8 +75,8 @@ git status --short
 ~~~
 
 - `check_install.py` 核对本地安装位置、295 个实现文件的指纹、TypeScript 语法分析及 Lean 校验器和渲染器。它还用临时构造的输入检查 CLI 准备步骤和 DOE 汇总。末行应为 `PASS  No model or business service was called.`
-- 这份公开测试集应显示 `649 passed`。最后的 `git status --short` 应无输出。
-- 实现指纹为 `09bd908f4dbbe29a3884279418a1fe09d8eaad4823ee7a0dc6f0f2c434e4aed6`。它只覆盖运行时代码与工具链描述，和 Git 提交号分别核对。
+- 这份公开测试集应显示 `653 passed`。最后的 `git status --short` 应无输出。
+- 实现指纹为 `1ae829c781011c5058e70ddf7334aac1db43beebf7ae4a6f25630f600e236bfa`。它只覆盖运行时代码与工具链描述，和 Git 提交号分别核对。
 
 安装验证到此结束。`run` 会提交分析材料给模型，验证环境时无需执行。密钥、输入包及本地输出应在仓库之外单独保管。
 

@@ -16,6 +16,29 @@ from skillflow.cfg.ir.references import CFGTarget
 SourceEvidence = TaskEvidence
 
 
+def cfg_evidence_targets(value):
+    """Visit only CFG citations in a processing record, never literal data."""
+    if isinstance(value, dict):
+        if value.get("kind") == "literal" or value.get("op") == "literal":
+            return
+        for key, child in value.items():
+            if key == "evidences" and isinstance(child, list):
+                yield from (row["target"] for row in child if isinstance(row, dict) and "target" in row)
+            else:
+                yield from cfg_evidence_targets(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from cfg_evidence_targets(child)
+
+
+def bind_evidence(value, ids):
+    # Inherited citations can share an object. Resolve all old IDs before writing any new one.
+    updates = [(target, ids[old]) for target in cfg_evidence_targets(value)
+               if (old := target.get("instruction_id")) in ids]
+    for target, actual in updates:
+        target["instruction_id"] = actual
+
+
 class RuleEvidence(StrictSpec):
     rule_id: Text
     reason: Text

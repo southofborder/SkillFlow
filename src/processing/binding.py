@@ -4,6 +4,7 @@ from copy import deepcopy
 
 from skillflow.common.validation import StructuralValidationError
 from skillflow.processing.contracts.limitations import validation_gap
+from skillflow.processing.units.evidence import bind_evidence
 from skillflow.cfg.ir.references import cfg_instructions
 from skillflow.common.source.files import task_source_files
 
@@ -154,6 +155,8 @@ def bind_rules(value, before, after, files, gaps=(), *, rejected_owners=None):
         rows[k] = row
     result = {name: deepcopy(obj) for name, obj in value.items() if name != "ir_semantics"}
     result["ir_semantics"] = rows
+    # A citation may refer to a different instruction, including an automatic terminator.
+    bind_evidence(result, ids)
     # Property slots are rederived at the destination's actual addresses.
     # Discard a template declaration only if all its users were replaced.
     replaced = {k for k, dest in ids.items() if dest in auto and new[dest]["opcode"] in {"read", "write"}}

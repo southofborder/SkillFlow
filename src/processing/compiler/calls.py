@@ -11,6 +11,7 @@ from skillflow.cfg.instantiation.templates import template_instances
 from skillflow.common.source.javascript import direct_member_path
 from skillflow.processing.compiler.projections import extended_projection
 from skillflow.processing.compiler.records import _absent, _input, _inputs, _row
+from skillflow.processing.units.evidence import bind_evidence
 
 
 def _plain_function(text, call, span):
@@ -482,6 +483,14 @@ def instantiate_transfers(value, cfg, *, fixed=()):
         incoming[edge["target_block_id"]].append(edge["source_block_id"])
         outgoing[edge["source_block_id"]].append(edge["target_block_id"])
     by_ir = {ir["id"]: (key, ir) for key, b in cfg["blocks"].items() for ir in b["instructions"]}
+    def activation(key):
+        block, ir = by_ir[key]
+        return tuple(ir["metadata"].get("call_path", ())) or block
+
+    # The first copy of two neighboring instructions need not be in the same invocation.
+    peers = defaultdict(dict)
+    for dest, source in copies.items():
+        peers[activation(dest)][source] = dest
     result = deepcopy(value)
     rows = result["ir_semantics"]
     skipped = set(fixed)
@@ -531,4 +540,7 @@ def instantiate_transfers(value, cfg, *, fixed=()):
                     if actual not in operands:
                         operands.append(actual)
         rows[dest] = row
+    for key, row in rows.items():
+        if key in by_ir and (ids := peers.get(activation(key))):
+            bind_evidence(row, ids)
     return result
