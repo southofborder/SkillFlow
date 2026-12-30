@@ -342,6 +342,35 @@ def test_each_back_edge_carries_only_the_values_unchanged_on_that_edge():
     assert by_result[x["inputs"][2]["identifier"]]["metadata"]["origin_ref"].endswith("/edit")
 
 
+def test_protected_back_edge_carries_values_without_changing_the_outcome_producer():
+    files, rows = _conditional_loop()
+    f, = files
+    files[f] = files[f].replace("Skip empty items.", "Report empty items, then skip them.")
+    rows.insert(9, dict(ref="notify", inputs=[dict(literal="Empty")], source=[f, 3], on_throw="propagate"))
+    locations = {"log": dict(kind="remote", name="messages", evidences=[
+        dict(file=f, start_line=3, end_line=3, reason="Report empty items.")])}
+
+    def make(ir):
+        if ir["metadata"].get("protected_action"):
+            return dict(mode="local", outputs=[], effects=[dict(kind="deliver", target="log", fields=[0])])
+        return dict(mode="local", outputs=[0])
+
+    graph, proc = compile_rules(files, rows, make, locations)
+    region, = [b["instructions"] for b in graph["blocks"].values()
+               if any(i["metadata"].get("protected_action") for i in b["instructions"])]
+    *copies, notify, dispatch = region
+    assert dispatch["metadata"]["outcome_dispatch"]["producer"] == notify["id"]
+    merges = [i for i in cfg_instructions(graph).values() if len(i["inputs"]) == 3]
+    assert len(merges) == len(copies) == 2
+    for merge, copy in zip(merges, copies):
+        assert copy["inputs"] == merge["outputs"]
+        assert copy["outputs"] == [merge["inputs"][1]]
+        assert proc["ir_semantics"][copy["id"]]["output_bindings"] == [
+            dict(output_index=0, value=dict(kind="input", index=0))]
+    group, = proc["ir_semantics"][notify["id"]]["segments"]
+    assert {case["phase"] for case in group["cases"]} == {"normal", "pre_request_error", "post_request_error"}
+
+
 @pytest.mark.parametrize("bad", ["initial", "bypass", "ordinary"])
 def test_only_a_real_back_edge_can_reuse_the_merge_result(bad):
     files, rows = _conditional_loop()

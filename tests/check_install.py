@@ -16,7 +16,7 @@ from skillflow.doe.reporting.exposure import exposure_summary
 
 
 ROOT = Path(__file__).resolve().parents[1]
-FROZEN = "8d55416858952b127c5ef885b2ba37c293e01f406dae5663a3964aaf9045cd0c"
+FROZEN = "938a1e0b0d584fa74efca0135b74681a90c8ea6f1e9600e7058ca40b9d7b6cd5"
 
 
 def check(condition, message):

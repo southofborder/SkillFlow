@@ -112,11 +112,12 @@ def carry_loop_values(facts):
                 if entries & parents or not any(header in incoming[p] for p in parents):
                     continue
                 previous = blocks[pred]
-                if previous["exit"]["kind"] == "outcome_dispatch":
-                    continue
                 name = _name(names, value + ".carried")
                 names.add(name)
-                previous["operations"].append(dict(ref=name, opcode="value", outputs=[name],
+                # The copy uses the header value. Keep a protected producer next to its dispatch.
+                ops = previous["operations"]
+                at = -1 if previous["exit"]["kind"] == "outcome_dispatch" else len(ops)
+                ops.insert(at, dict(ref=name, opcode="value", outputs=[name],
                     source=previous["exit"]["source"] or op["source"],
                     inputs=[{"result": value} for _ in incoming[pred]],
                     metadata={"transfer_predecessors": list(incoming[pred])}))
