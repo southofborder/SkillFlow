@@ -50,3 +50,38 @@ def test_preparation_does_not_stand_in_for_missing_member_failures():
 def test_independent_effect_or_failure_cannot_be_folded_into_member_completion(prefix):
     with pytest.raises(ValueError, match="explicit outcome"):
         complete_outcomes(ACTION, batch(prefix), {})
+
+
+def test_conditional_invocation_preserves_skip_and_both_failure_points():
+    from skillflow.processing.compiler.actions import _role_errors, action_coordinates
+    from skillflow.processing.compiler.lowering import lower_record
+    from skillflow.processing.generation.response import FlatCaseSummary
+
+    ir = dict(opcode="invoke", inputs=[dict(type="context_key", identifier="query")], outputs=[],
+              metadata=dict(source_span=dict(file="skill/steps.md", start_line=1, end_line=1)))
+    processing = dict(locations=dict(service=dict(kind="remote")))
+    send = dict(kind="deliver", target="service", fields=[0])
+    def branch(name, phase, unit):
+        return dict(name=name, condition=f"source condition for {name}", phase=phase,
+                    disposition="return" if phase == "normal" else "throw", segments=[unit])
+    cases = [
+        branch("sent", "normal", dict(effects=[send], inputs=[0, dict(response=0, name="result")])),
+        branch("disabled", "normal", dict(outputs=[])),
+        branch("before", "pre_request_error", dict(outputs=[])),
+        branch("after", "post_request_error", dict(effects=[send])),
+    ]
+    def errors(record):
+        return _role_errors(record, ir, processing, "request", "call",
+                            [path for path, _ in action_coordinates(record)])
+    record = lower_record(dict(segments=[dict(kind="cases", cases=cases)]), ir, processing)
+    group = record["segments"][0]
+    FlatCaseSummary.model_validate(group)
+    rows = group["cases"]
+    assert [[op["op"] for s in c["segments"] for op in s["ops"]] for c in rows] == [
+        ["call"], [], [], ["deliver"]]
+    assert not errors(record)
+    assert errors(dict(segments=[dict(kind="cases", cases=rows[1:])]))
+    assert errors(dict(segments=[dict(kind="cases", cases=rows[1:2])]))
+    assert errors(dict(segments=[dict(kind="cases", cases=[*rows[:3], {**rows[3], "segments": []}])]))
+    ir["outputs"] = [dict(type="result", identifier="answer")]
+    assert errors(record)

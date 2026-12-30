@@ -489,12 +489,33 @@ def _lower_sensitivity(items, names, case_maps, scope_path=()):
     return output
 
 
+def _constraint_value(value, spec, scope, lowered, aliases, cases):
+    """A prohibition may name one acquisition that only exists on a case."""
+    from skillflow.processing.sensitivity.annotations import _scope_definitions
+    visible = _scope_definitions(spec, lowered)
+    names = dict(aliases)
+    for path, bindings in cases.items():
+        if (path[:2] if "body" in path else ()) != tuple(scope):
+            continue
+        for name, ref in bindings.items():
+            if name in visible or name in aliases:
+                continue
+            if name in names:
+                # Ambiguous bare names must still fail normal reference validation.
+                names.pop(name)
+                visible.add(name)
+            else:
+                names[name] = ref
+    return _replace_local_refs(value, names)
+
+
 def _expand(raw, material, *, processing_only=False, validation_gaps=(), _sensitivity_scopes=None, _actions=None):
     from skillflow.processing.assembly.services import validate_raw_response
     wire, parsed = _parse(raw)
     if isinstance(parsed, FailureResponse):
         validate_raw_response(wire, material)
-    paths, coordinates, scope_maps = {}, {}, {}
+    paths, coordinates = {}, {}
+    scope_maps = {} if _sensitivity_scopes is None else _sensitivity_scopes
     def register(backend, origin):
         paths[json_pointer(*backend)] = json_pointer(*origin)
     def inherit(value, fallback, *, source_only=False, path=()):
@@ -776,9 +797,7 @@ def _expand(raw, material, *, processing_only=False, validation_gaps=(), _sensit
                     loop.update(output=segment["output"], **{"yield": refs(segment["yield"], child_aliases)})
                 for i, sensitive in enumerate(sensitivity(segment.get("sensitivity", []), child_aliases, wp[2:])):
                     loop["sensitivity"].append({**sensitive, "evidences": inherit(sensitive, evidence, source_only=True, path=[*wp, "sensitivity", i])})
-                scope_maps[(ir_id, tuple(wp[2:]))] = bp[2:]
-                if _sensitivity_scopes is not None:
-                    _sensitivity_scopes[(ir_id, tuple(wp[2:]))] = (bp[2:], child_aliases, case_maps)
+                scope_maps[(ir_id, tuple(wp[2:]))] = (bp[2:], child_aliases, case_maps)
                 register(bp, wp)
                 target.append(loop)
                 pending.extend(completions)
@@ -787,8 +806,7 @@ def _expand(raw, material, *, processing_only=False, validation_gaps=(), _sensit
                       ["ir_semantics", ir_id, "segments"], ir_evidence, ["ir_semantics", ir_id, "evidences"], aliases)
         result["output_bindings"] = refs(result["output_bindings"], aliases)
         result["sensitivity"] = sensitivity(result["sensitivity"], aliases)
-        if _sensitivity_scopes is not None:
-            _sensitivity_scopes[(ir_id, ())] = ([], aliases, case_maps)
+        scope_maps[(ir_id, ())] = ([], aliases, case_maps)
         register(["ir_semantics", ir_id], ["ir_semantics", ir_id])
         backend["ir_semantics"][ir_id] = result
 
@@ -812,9 +830,15 @@ def _expand(raw, material, *, processing_only=False, validation_gaps=(), _sensit
             # are routed separately when the call is expanded above.
             choice = (phase or "request") if is_call else "request"
             item["operation_path"] = entries[choice]
-        if "scope_path" in item and item["scope_path"] and item["scope_path"][0] == "segments":
-            item["scope_path"] = scope_maps.get((item.get("instruction_id"), tuple(item["scope_path"])),
-                                                ["events", *item["scope_path"][1:]])
+        if "scope_path" in item:
+            ir_id, scope = item["instruction_id"], item["scope_path"]
+            mapping = scope_maps.get((ir_id, tuple(scope)))
+            if mapping is not None:
+                item["scope_path"] = mapping[0]
+                if "value" in item:
+                    item["value"] = _constraint_value(item["value"], backend["ir_semantics"][ir_id], scope, *mapping)
+            elif scope and scope[0] == "segments":
+                item["scope_path"] = ["events", *scope[1:]]
         return item
     backend["realizations"] = remap(backend["realizations"], ("realizations",))
     for row in backend["realizations"]:

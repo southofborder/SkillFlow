@@ -29,31 +29,41 @@ def _locate_transfers(blocks, unlocated):
         if end["kind"] == "jump":
             incoming.setdefault(end["target"], []).append(ref)
 
-    def origin(ref):
-        seen = set()
-        while ref in ends and ref not in seen:
-            end = ends[ref]
-            if end["source"] or end["kind"] != "jump" or len(incoming.get(ref, ())) != 1:
-                return end["source"]
+    def origin(refs):
+        # A single bypass block can be the false arm of several tests.
+        # Follow only source-free transfers and keep all controlling sites.
+        todo, seen, spans = list(refs), set(), []
+        while todo:
+            ref = todo.pop()
+            if ref in seen:
+                continue
             seen.add(ref)
-            ref, = incoming[ref]
+            end = ends.get(ref)
+            if not end:
+                return
+            span = end["source"]
+            if not span and end["kind"] == "jump" and ref in incoming:
+                todo.extend(incoming[ref])
+            elif isinstance(span, dict) and {"file", "start_line", "end_line"} <= span.keys():
+                spans.append(span)
+            else:
+                return
+        if spans and all(s["file"] == spans[0]["file"] for s in spans):
+            return dict(file=spans[0]["file"], start_line=min(s["start_line"] for s in spans),
+                        end_line=max(s["end_line"] for s in spans))
 
     missing = []
     for index, op in unlocated:
-        spans = [origin(p) for p in op["metadata"].get("transfer_predecessors", ())]
-        if (spans and len(op["outputs"]) == 1 and op["opcode"] == "value" and "on_throw" not in op["metadata"]
-                and all(isinstance(s, dict) and {"file", "start_line", "end_line"} <= s.keys() for s in spans)
-                and all(s["file"] == spans[0]["file"] for s in spans)):
-            op["source"] = dict(file=spans[0]["file"], start_line=min(s["start_line"] for s in spans),
-                                end_line=max(s["end_line"] for s in spans))
-        else:
+        if len(op["outputs"]) == 1 and op["opcode"] == "value" and "on_throw" not in op["metadata"]:
+            op["source"] = origin(op["metadata"].get("transfer_predecessors", ()))
+        if not op["source"]:
             missing.append(dict(code="source_required", path=f"/instructions/{index}/source",
                                 message="Give the physical source [file, first line, optional last line] for this action."))
     if missing:
         raise StructuralValidationError(missing)
     for ref, end in ends.items():
         if not end["source"] and end["kind"] == "jump":
-            end["source"] = origin(ref)
+            end["source"] = origin([ref])
 
 
 def edit_rows(value, patch):

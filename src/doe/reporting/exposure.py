@@ -106,6 +106,23 @@ def _chains(groups, parents):
     return [dict(first=first, items=[i for _, i in sorted(ids)]) for first, ids in chains.items()]
 
 
+def _carries_input(engine, ir, row):
+    """Sibling use alone says nothing about fixed values introduced by the operation."""
+    if sensitivity_status(row) == "confirmed":
+        return True
+    port = engine.node_at("op_input", ir, row["operation_id"], row["input_index"])
+    for origin, _ in engine.value_origins(port, row["path"]):
+        if origin == "literal":
+            continue
+        node = engine.nodes[origin]
+        if node["kind"] == "op_output":
+            op = engine.ops[node["operation_id"]]["spec"]
+            if op["op"] == "compute" and not op["inputs"]:
+                continue
+        return True
+    return False
+
+
 def _narrower_use(row, assessment, derivations, purposes):
     """A named field delivered alongside a narrower use can merit audit
     even when an opaque consumer prevents proving a safe source edit.
@@ -161,7 +178,7 @@ def exposure_summary(result, engine, demand=None):
                 else:
                     refs = _narrower_use(r, assessments.get(r.get("assessment_id")),
                                          (demand or {}).get("derivations", {}), engine.purpose_ranges)
-                    if not refs:
+                    if not refs or not _carries_input(engine, ir, r):
                         continue
                     basis = "narrower_use"
             else:

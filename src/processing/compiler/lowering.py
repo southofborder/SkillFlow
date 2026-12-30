@@ -337,7 +337,7 @@ def lower_record(record, ir, processing, *, arrays=()):
                             bindings.append({"output_index": len(bindings), "value": value})
                     if not top and ports:
                         raise ValueError("Nested results escape only through the case or member yield")
-                    if ((not top or len(actions) <= 1) and segment["mode"] == "local"
+                    if ((not top or len(actions) <= 1) and segment["mode"] != "model"
                             and not any(segment.get(k) for k in ("ops", "returns", "model_inputs"))):
                         empty.add(i)
                     segments[i] = segment

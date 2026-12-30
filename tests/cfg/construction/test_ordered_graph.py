@@ -129,6 +129,49 @@ def test_only_structural_selection_inherits_source_from_its_predecessors(empty_a
     assert merge["id"] in program_processing_controls(assembly.cfg, files)
 
 
+@pytest.mark.parametrize("branch_line", [1, 2])
+def test_empty_bypass_can_have_multiple_controls_and_feed_multiple_joins(branch_line):
+    f = "skill/rule.md"
+    files = {f: "Check availability.\nCheck priority.\nUse the match.\nReturn the selections."}
+    rows = [dict(label="begin", source=[f, 1]),
+            dict(ref="read", inputs=[dict(context_key="enabled")], outputs=["flag"], source=[f, 1]),
+            {"branch":"flag", "then":"choose", "else":"skip", "source":[f,1]},
+            dict(label="choose"), {"branch":"flag", "then":"matched", "else":"skip", "source":[f,branch_line]},
+            dict(label="matched"), dict(jump="join", source=[f, 3]),
+            dict(label="skip"), dict(jump="bypass"),
+            dict(label="bypass"), dict(jump="join"), dict(label="join"),
+            dict(ref="left", inputs=[{"from":"bypass","literal":"X"},{"from":"matched","literal":"Y"}], outputs=["a"]),
+            dict(ref="right", inputs=[{"from":"bypass","literal":False},{"from":"matched","literal":True}], outputs=["b"]),
+            {"return":["a","b"],"source":[f,4]}]
+    from skillflow.cfg.construction.ordered import ordered_facts
+    wire = {"entry":"begin", "instructions":rows}
+    facts = ordered_facts(wire, files)
+    bypass = next(x for x in facts["blocks"] if x["ref"] == "bypass")
+    assert bypass["exit"]["source"] == dict(file=f, start_line=1, end_line=branch_line)
+    assembly = assemble_graph_facts(wire, files=files, defer_calls=True)
+    assert assembly.cfg, assembly.gaps
+    joins = [ir for ir in cfg_instructions(assembly.cfg).values() if ir["metadata"].get("transfer_predecessors")]
+    assert len(joins) == 2
+    for join in joins:
+        assert join["metadata"]["source_span"] == dict(file=f, start_line=1, end_line=3)
+        assert join["id"] in program_processing_controls(assembly.cfg, files)
+
+
+def test_structural_origin_does_not_join_unrelated_files():
+    from skillflow.cfg.construction.ordered import ordered_facts
+    files = {"skill/a.md":"Observe.\nReturn.", "skill/b.md":"Transform."}
+    rows = [dict(label="start"),
+            dict(ref="read", inputs=[dict(context_key="x")], outputs=["x"], source=["skill/a.md",1]),
+            {"branch":"x", "then":"arm", "else":"skip", "source":["skill/a.md",1]},
+            dict(label="arm"), dict(jump="skip", source=["skill/b.md",1]),
+            dict(label="skip"), dict(jump="out"), dict(label="out"),
+            dict(ref="join", inputs=[{"from":"skip","result":"x"}], outputs=["y"]),
+            {"return":["y"],"source":["skill/a.md",2]}]
+    with pytest.raises(StructuralValidationError) as exc:
+        ordered_facts({"instructions":rows},files)
+    assert [d["path"] for d in exc.value.diagnostics] == ["/instructions/8/source"]
+
+
 def test_simple_except_routes_the_same_exception_across_inlined_calls():
     f = "skill/library.py"
     files = {f: ("def attempt():\n    try:\n        return read()\n    except Exception:\n        pass\n    return\n\n"

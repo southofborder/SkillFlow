@@ -75,8 +75,8 @@ git status --short
 ~~~
 
 - `check_install.py` 核对本地安装位置、295 个实现文件的指纹、TypeScript 语法分析及 Lean 校验器和渲染器。它还用临时构造的输入检查 CLI 准备步骤和 DOE 汇总。末行应为 `PASS  No model or business service was called.`
-- 这份公开测试集应显示 `683 passed`。最后的 `git status --short` 应无输出。
-- 实现指纹为 `33927641af3e04573507076a33c779c5abfea8ae847907153bd285d62ac04810`。它只覆盖运行时代码与工具链描述，和 Git 提交号分别核对。
+- 这份公开测试集应显示 `689 passed`。最后的 `git status --short` 应无输出。
+- 实现指纹为 `6ecaafc6cd44168ec123d26bd9afc8e063f329db2142bf12eb6bf6e14cca4b53`。它只覆盖运行时代码与工具链描述，和 Git 提交号分别核对。
 
 安装验证到此结束。`run` 会提交分析材料给模型，验证环境时无需执行。密钥、输入包及本地输出应在仓库之外单独保管。
 

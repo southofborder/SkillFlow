@@ -181,6 +181,7 @@ def _role_errors(record, instruction, processing, ref, role, paths, split_calls=
                 return True
             if "cases" in seg:
                 valid_cases = []
+                skipped = performed = False
                 for j, case in enumerate(seg["cases"]):
                     phase_here = case["phase"]
                     # A failed local read, write or emission has no completed
@@ -196,9 +197,18 @@ def _role_errors(record, instruction, processing, ref, role, paths, split_calls=
                         continue
                     case_path = (*seg_path, "cases", j)
                     guard = "guard" if case.get("guard") is not None else "condition"
+                    # A conditional effect may explicitly do nothing. Its
+                    # empty arm proves no action, even on a normal return.
+                    normal = phase_here == "normal" and case["disposition"] == "return"
+                    if (normal and role in {"call", "deliver", "write"} and not ports
+                            and not case.get("segments") and case.get("yield") is None
+                            and case.get(guard) and (*case_path, guard) in selected):
+                        skipped = True
+                        continue
                     valid_cases.append(witness((*case_path, guard)) or
                                        reached(case.get("segments", []), (*case_path, "segments"), phase_here))
-                if valid_cases and all(valid_cases):
+                    performed |= normal and valid_cases[-1]
+                if valid_cases and all(valid_cases) and (not skipped or performed):
                     return True
             if seg.get("kind") == "for_each" and witness((*seg_path, "collection")):
                 return True

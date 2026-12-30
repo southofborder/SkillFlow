@@ -12,6 +12,22 @@ from skillflow.processing.compiler.controls import program_processing_controls
 from skillflow.processing.units.evidence import bind_evidence
 
 
+def test_a_prohibition_follows_a_unique_acquisition_not_a_sibling_or_an_ambiguous_name():
+    from skillflow.processing.generation.response import _constraint_value
+    ref = dict(kind="local", name="content")
+    current = dict(kind="local", name="branch__content")
+    other = dict(kind="local", name="other__content")
+    spec = {"events": [{"kind": "processing", "events": [{"atomic_ops": [{"output": current["name"]}]}]}]}
+    names = {("segments", 0, "cases", 0): {"content": current},
+             ("segments", 1, "body", 0, "cases", 0): {"content": other}}
+    assert _constraint_value(ref, spec, [], [], {}, names) == current
+    names[("segments", 0, "cases", 1)] = {"content": other}
+    assert _constraint_value(ref, spec, [], [], {}, names) == ref
+    spec["events"][0]["events"][0]["atomic_ops"].append(dict(output="content"))
+    del names[("segments", 0, "cases", 1)]
+    assert _constraint_value(ref, spec, [], [], {}, names) == ref
+
+
 def example(repeat, paired=False):
     name = "skill/plan.md"
     text = "Receive a query.\nClean it.\nAsk a service.\nFormat its reply.\nReturn it."
