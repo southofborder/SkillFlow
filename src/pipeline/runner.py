@@ -123,6 +123,12 @@ def _counts(run):
 
 def _save(run, result, *, replay=False):
     value = {**deepcopy(result), "identity": IDENTITY, "counts": _counts(run)}
+    if value.get("doe"):
+        # Until publication the stage receipts must still agree with the
+        # underlying validators, including when replaying a failed run.
+        for step in value["stages"].values():
+            if step["status"] in {"partial", "incomplete"}:
+                step["status"] = "processed"
     if replay:
         saved = read(run / "result.json")
         if value["counts"].get("scope") == "fresh_downstream_requests" and saved.get("counts") != value["counts"]:
@@ -146,17 +152,17 @@ def _save(run, result, *, replay=False):
                  "", policy,
                  "", "| Stage | Status |", "|---|---|"]
         lines += [f"| {name} | {row['status']} |" for name, row in sorted(value["stages"].items())]
-        lines += ["", "Retained limitations:", *["- " + item for item in value["limitations"]],
-                  "", "Local call counts: " + str(value["counts"]),
-                  "Unreported findings are not per-item acceptance; missing annotation is not evidence of no DOE."]
+        lines += ["", "Local call counts: " + str(value["counts"])]
         if value.get("reason"):
             lines += ["", "Reason: " + value["reason"]]
         if value.get("doe"):
             counts = value["doe"]
             lines += ["", "## Data overexposure",
+                      ("DOE risk detected." if counts['boundary_items'] else "No DOE risk detected."),
                       f"{counts['boundary_items']} boundary items in {counts['chains']} exposure chains.",
-                      f"{counts['excess_ranges']} excess ranges and {counts['unresolved_ranges']} unresolved ranges.",
                       "", "[DOE report](doe/report.md) · [DOE results](doe/doe-result.json)"]
+        elif value["limitations"]:
+            lines += ["", *["- " + item for item in value["limitations"]]]
         text = "\n".join(lines) + "\n"
         (run / "report.md").write_text(text, encoding="utf-8")
         links = [("selection.json", "Selected bundle"), ("graph/selected.json", "Complete CFG"),

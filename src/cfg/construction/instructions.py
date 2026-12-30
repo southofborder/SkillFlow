@@ -24,7 +24,7 @@ Field formulas, Deliver, Mutate and interface semantics belong in processing. No
 role, source_kind, free metadata, explanations or constraints in the reply.
 
 Use these row forms. All labels and result names are globally unique. A string operand is a result
-name. Source = ["skill/path.ext",firstLine,lastLine] (last optional). Always use physical file lines.
+name. Each ref needs "source":["skill/path.ext",firstLine,lastLine] (last optional). Use physical lines.
 1. {"label":"main","source":["skill/main.md",3]} begins a region. A plain label without a
    terminator before it continues sequentially. Use a jump to any other successor.
 2. {"label":"f1"} opens a predeclared function. Its listed result names are already in scope.
@@ -70,8 +70,9 @@ name. Source = ["skill/path.ext",firstLine,lastLine] (last optional). Always use
    itself at the loop header. Start the true body with one action reading items and producing x
    at the same source line. The program supplies has_member and member. Keep the backedge
    and the exit, and use {"jump":"label"} to transfer control.
-6. A merge is a single action with inputs [{"from":"left","result":"x"},{"from":"right","result":"y"}]
-   and one output. Name the actual incoming region labels, including seed and loop backedge.
+6. {"ref":"merge","inputs":[{"from":"left","result":"x"},{"from":"right","result":"y"}],
+   "outputs":["chosen"],"source":["skill/main.md",9]} selects one value at a join. Use actual
+   incoming region labels, including seed and loop backedge.
 7. {"return":["answer"],"source":["skill/main.md",9]} or {"throw":["error"],"source":["skill/main.md",10]}.
    Use [] if no value. End each function explicitly. Use on_throw:"handlerLabel" on a protected
    operation for a handler, error:"errorResult" if consumed. Keep error out of normal outputs.

@@ -76,9 +76,7 @@ class Deliver(StrictSpec):
     result_needs: list[DemandTransferRule] = Field(default_factory=list, exclude_if=lambda rows: not rows)
 
     @model_validator(mode="after")
-    def single_contract(self):
-        if self.required is not None and self.input_contract is not None:
-            raise ValueError("Use required or input_contract once per delivery")
+    def single_response(self):
         if sum(bool(rows) for rows in (self.relations, self.result_needs, self.input_contract and self.input_contract.result_needs)) > 1:
             raise ValueError("Declare response relations once per delivery")
         return self

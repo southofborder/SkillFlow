@@ -46,15 +46,20 @@ def validate_operation_boundary(
                 raise structural_error("validate_operation_boundary", "", "effect-free compute only permits possible dependencies")
         elif operation in {"merge", "member", "branch", "append", "placeholder"}:
             pass
-        elif not (operation in {"receive", "deliver"} and boundary_kind == "tool"):
+        elif operation not in {"receive", "deliver"}:
             raise structural_error("validate_operation_boundary", "", f"unsupported operation in an effect-free event: {operation}")
     elif operation in INTERACTION_EFFECTS and effect not in INTERACTION_EFFECTS[operation]:
         raise structural_error("validate_operation_boundary", "", f"atomic operation/effect mismatch: {operation}/{effect}")
 
     if operation in INTERACTION_EFFECTS:
-        allowed = {"tool"} if effect is None else EFFECT_BOUNDARIES.get(effect, set())
+        allowed = EFFECT_BOUNDARIES.get(effect, set())
+        if effect is None:
+            # An answer to a prompt is an acquisition from its recipient.
+            # Only the outgoing prompt is a user_output.
+            allowed = {"tool", "user"} if operation == "receive" else {"tool"}
         if boundary_kind not in allowed:
-            raise structural_error("validate_operation_boundary", "", f"effect location kind mismatch: {operation}/{effect}/{boundary_kind}")
+            raise structural_error("validate_operation_boundary", "",
+                                   f"effect location kind mismatch: {operation}/{effect or 'effect-free'}/{boundary_kind}")
         if operation == "deliver" and input_count == 0 and boundary_kind not in {"tool", "remote"}:
             raise structural_error("validate_operation_boundary", "", "empty delivery inputs require an actual tool or remote request")
     elif boundary_kind is not None and operation != "placeholder":

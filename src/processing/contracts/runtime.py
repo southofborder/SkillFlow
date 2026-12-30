@@ -15,7 +15,9 @@ from typing import Any
 from skillflow.common.source.abstraction import BOUNDARY_GRANULARITY
 
 
-CONTRACT_VERSION = "skillflow-abstract-runtime-v24"
+CONTRACT_VERSION = "skillflow-abstract-runtime-v25"
+RESULT_PATH_VERSIONS = (CONTRACT_VERSION, "skillflow-abstract-runtime-v24")
+_READABLE = (*RESULT_PATH_VERSIONS, "skillflow-abstract-runtime-v23")
 # Backward application of EM19. These evidence labels do not revise an
 # archived annotation, its forward runtime identity, or any observed value.
 REQUEST_USE_POLICY = {
@@ -34,9 +36,6 @@ REQUEST_USE_POLICY = {
         "serve that query. This is an adapter assumption, not an SDK signature. It does not require "
         "the invocation, sibling options, arbitrary content, or a specific response on failure."),
 }
-
-# Current writers publish v24. The retained v23 annotation differs only in EM19.
-_PREVIOUS = "skillflow-abstract-runtime-v23"
 
 # Stable evidence IDs are used by source and execution records.
 _RULES = {
@@ -362,10 +361,16 @@ _OPERATION_CONTRACT = {
 
 def runtime_contract(*, version=CONTRACT_VERSION) -> dict[str, Any]:
     """Build the shared rules and the operation inventory for one contract."""
-    if version not in (CONTRACT_VERSION, _PREVIOUS):
+    if version not in _READABLE:
         raise ValueError("Unsupported abstract runtime contract version")
     rules = dict(_RULES)
+    operations = deepcopy(_OPERATION_CONTRACT)
     if version == CONTRACT_VERSION:
+        rules["EM09"] += (" A question to a user delivers only the prompt. Its reply is a fresh "
+                          "receive at the same user location, paired with the question.")
+        receive = next(row for row in operations["rows"] if row[0] == "receive")
+        receive[-1] = "net_receive, tool/null or user/null"
+    if version in RESULT_PATH_VERSIONS:
         rules["EM19"] += (
             " Optional input_contract.output_paths lists guaranteed paths in this successful response "
             "version. A path [] denotes the return value itself. Each listed value is required, "
@@ -378,7 +383,7 @@ def runtime_contract(*, version=CONTRACT_VERSION) -> dict[str, Any]:
             "extends to other keys, optional or unknown content, or exceptional outcomes.")
     return {"version": version,
             "rules": [{"id": rule_id, "text": text} for rule_id, text in rules.items()],
-            "operation_contract": deepcopy(_OPERATION_CONTRACT)}
+            "operation_contract": operations}
 
 
 def _sha256(value: Any) -> str:
@@ -389,7 +394,7 @@ def _sha256(value: Any) -> str:
 
 def validate_runtime_contract(model: Any, *, read_only=False) -> dict[str, Any]:
     """Reject old, altered, or expanded rules; never silently substitute them."""
-    version = model["version"] if read_only and isinstance(model, dict) and model.get("version") == _PREVIOUS else CONTRACT_VERSION
+    version = model["version"] if read_only and isinstance(model, dict) and model.get("version") in _READABLE else CONTRACT_VERSION
     expected = runtime_contract(version=version)
     if (type(model) is not dict or set(model) != {"version", "rules", "operation_contract"}
             or type(model.get("version")) is not str
@@ -411,7 +416,7 @@ def runtime_contract_binding(model: Any, *, read_only=False) -> dict[str, str]:
 
 def validate_runtime_contract_binding(binding: Any, *, read_only=False) -> dict[str, str]:
     """Validate the exact two-field identity of the supported contract."""
-    version = binding["version"] if read_only and isinstance(binding, dict) and binding.get("version") == _PREVIOUS else CONTRACT_VERSION
+    version = binding["version"] if read_only and isinstance(binding, dict) and binding.get("version") in _READABLE else CONTRACT_VERSION
     expected = runtime_contract_binding(runtime_contract(version=version), read_only=read_only)
     if (type(binding) is not dict or set(binding) != {"version", "sha256"}
             or any(type(binding[key]) is not str for key in binding)

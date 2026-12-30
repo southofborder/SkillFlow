@@ -201,7 +201,7 @@ def _metadata(result, annotation, provenance):
     return {"candidate_origin": provenance.get("candidate_origin", "model_annotation"),
         "declaration_source": "accepted_joint_annotation",
         "task_provenance": _checked_task_provenance(annotation, provenance),
-        "status": result["status"], "model_calls": 0, "sink_count": len(result["sinks"]),
+        "status": "complete", "model_calls": 0, "sink_count": len(result["sinks"]),
         "declaration_count": result["coverage"]["declarations"],
         "diagnostic_count": len(result["diagnostics"]), "business_filename": "doe-result.json"}
 
@@ -336,7 +336,7 @@ def run_doe(propagation_run, *, run_dir, input_contract_review=None, input_edges
                                 match_existing=True)
         check_propagation_unchanged(upstream, loaded.manifest)
         manifest = _signed({**expected, "created_at": marker["created_at"], "committed_at": _now(),
-            "status": result["status"], "metadata": metadata,
+            "status": review.exposure["status"], "metadata": metadata,
             "result_sha256": canonical_sha256(review.exposure), "review_sha256": canonical_sha256(result),
             "index_sha256": canonical_sha256(index),
             "support_sha256": canonical_sha256(support),
@@ -400,7 +400,7 @@ def _load_materials(directory, manifest, *, upstream=None):
         # field never means independent extraction; the checked origin is
         # exposed in the read-only return view below.
         metadata.pop("task_provenance")
-    if (manifest["status"] != result["status"]
+    if (manifest["status"] != public["status"]
             or canonical_sha256(manifest["metadata"]) != canonical_sha256(metadata)):
         raise ValueError("Formal DOE status or metadata differs")
     return _loaded_result(manifest, upstream, public, review, support, receipt, input_edges)

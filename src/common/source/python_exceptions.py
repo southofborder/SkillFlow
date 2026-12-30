@@ -19,6 +19,19 @@ def exception_match(actual, classes):
     return {issubclass(received, tuple(caught))}
 
 
+def throwing_producer(block, target):
+    """The thrown version crosses either a call edge or an inlined exceptional return."""
+    if len(block["instructions"]) < 2:
+        return None
+    producer, end = block["instructions"][-2:]
+    route = end["metadata"].get("outcome_dispatch", {})
+    if route.get("on_throw") == target and route.get("producer") == producer["id"]:
+        return producer
+    if producer["opcode"] == "local_return" and producer["metadata"].get("completion") == "throw":
+        return producer
+    return None
+
+
 def validate_handler_record(cfg, block_id, ir_id, spec, specs):
     block = cfg["blocks"][block_id]
     if len(block["instructions"]) != 2:
@@ -34,10 +47,13 @@ def validate_handler_record(cfg, block_id, ir_id, spec, specs):
             return "The exception merge must cover every protected predecessor"
         for incoming in op.incoming:
             pred = cfg["blocks"][incoming.predecessor]
-            producer, dispatch = pred["instructions"][-2:]
-            route = dispatch.get("metadata", {}).get("outcome_dispatch", {})
-            if route.get("on_throw") != block_id or incoming.value.kind != "input" or incoming.value.index >= len(merge["inputs"]):
+            producer = throwing_producer(pred, block_id)
+            if not producer or incoming.value.kind != "input" or incoming.value.index >= len(merge["inputs"]):
                 return "Each exception input must come from the throwing predecessor"
+            if producer["opcode"] == "local_return":
+                if merge["inputs"][incoming.value.index] not in producer["outputs"]:
+                    return "The exception must be the inlined call's exceptional return"
+                continue
             if producer["id"] not in specs:
                 continue
             indexes = {group.exception_index for group in specs[producer["id"]].outcome_bindings

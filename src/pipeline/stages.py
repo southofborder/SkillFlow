@@ -20,10 +20,10 @@ from skillflow.common.validation import StructuralValidationError, structural_er
 
 
 STEP_IDENTITY = "skillflow-document-step-v21"
-ANNOTATION_IDENTITY = "skillflow-document-annotation-v24"
+ANNOTATION_IDENTITY = "skillflow-document-annotation-v25"
 
-# The data-only v23 capture and v24 use the same v21 steps.
-READABLE_ANNOTATION_IDENTITIES = {ANNOTATION_IDENTITY, "skillflow-document-annotation-v23"}
+# Archived annotations pin the runtime rules in force at their capture.
+READABLE_ANNOTATION_IDENTITIES = {ANNOTATION_IDENTITY, "skillflow-document-annotation-v24", "skillflow-document-annotation-v23"}
 FRAGMENT_KINDS = {name + "_fragment": name for name in
                   ("processing", "task-correspondence", "sensitivity")}
 _SCOPED = ("processing_revision", "sensitivity_revision", "correspondence_revision")

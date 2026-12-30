@@ -4,22 +4,13 @@ from copy import deepcopy
 from skillflow.common.source.typescript import calls_at
 
 
-def with_declared(effect, contract, evidence):
-    """Merge positive declaration evidence. Never close unlisted sibling fields."""
-    declared = effect.get("declared")
-    if not declared:
-        return contract
-    if contract is None:
-        from skillflow.processing.compiler.lowering import _invocation
-        contract = _invocation({"target": effect.get("location", effect.get("target")),
-                                "fields": effect.get("inputs", effect.get("fields", []))},
-                               "The supplied declaration applies to this external call.", evidence)
-    result = deepcopy(contract)
-    slots = {slot["input_index"]: slot for slot in result["inputs"]}
-    for item in declared:
+def add_required(rows, requirements):
+    """Normalize positive claims at the actual port, path and property."""
+    slots = {slot["input_index"]: slot for slot in rows}
+    for item in requirements:
         index = item["input_index"]
         if index not in slots:
-            raise ValueError("A declared input must address a supplied payload slot")
+            raise ValueError("Interface index must address a delivered argument")
         slot = slots[index]
         info = dict(path=item.get("path", []), property=item.get("property", "value"))
         if item.get("if_present"):
@@ -33,6 +24,21 @@ def with_declared(effect, contract, evidence):
         if not info["path"] and info["property"] == "value":
             slot.update(remainder="independent")
             slot.pop("gap", None)
+    return slots
+
+
+def with_declared(effect, contract, evidence):
+    """Merge positive declaration evidence. Never close unlisted sibling fields."""
+    declared = effect.get("declared")
+    if not declared:
+        return contract
+    if contract is None:
+        from skillflow.processing.compiler.lowering import _invocation
+        contract = _invocation({"target": effect.get("location", effect.get("target")),
+                                "fields": effect.get("inputs", effect.get("fields", []))},
+                               "The supplied declaration applies to this external call.", evidence)
+    result = deepcopy(contract)
+    slots = add_required(result["inputs"], declared)
     for index in {item["input_index"] for item in declared}:
         slot = slots[index]
         slot["reason"] += " EM19 preserves the supplied declared information."

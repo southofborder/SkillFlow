@@ -108,6 +108,109 @@ def test_cut_moves_predecessors_preserving_the_original_condition():
     assert controls[merge["id"]]["segments"][0]["ops"][0]["op"] == "merge"
 
 
+@pytest.mark.parametrize("empty_arm", [False, True])
+def test_only_structural_selection_inherits_source_from_its_predecessors(empty_arm):
+    f = "skill/choice.md"
+    files = {f: "Check the condition.\nUse X.\nUse Y.\nReturn selected value."}
+    rows = [dict(label="start", source=[f, 1]),
+            dict(ref="in", inputs=[dict(context_key="enabled")], outputs=["flag"], source=[f, 1]),
+            {"branch": "flag", "then": "a", "else": "b", "source": [f, 1]},
+            dict(label="a"), dict(jump="end", source=[f, 2]),
+            dict(label="b"), dict(jump="end", source=[f, 3]), dict(label="end"),
+            dict(ref="choice", inputs=[{"from":"b", "literal":"Y"}, {"from":"a", "literal":"X"}], outputs=["value"]),
+            {"return":["value"], "source":[f, 4]}]
+    if empty_arm:
+        del rows[4]["source"]
+    assembly = assemble_graph_facts({"entry":"start","instructions":rows}, files=files, defer_calls=True)
+    assert assembly.cfg, assembly.gaps
+    merge, = [ir for ir in cfg_instructions(assembly.cfg).values() if ir["metadata"].get("transfer_predecessors")]
+    assert merge["metadata"]["source_span"] == dict(file=f, start_line=1 if empty_arm else 2, end_line=3)
+    assert "source" not in rows[-2]
+    assert merge["id"] in program_processing_controls(assembly.cfg, files)
+
+
+def test_simple_except_routes_the_same_exception_across_inlined_calls():
+    f = "skill/library.py"
+    files = {f: ("def attempt():\n    try:\n        return read()\n    except Exception:\n        pass\n    return\n\n"
+                 "def main():\n    try:\n        return attempt()\n    except ValueError:\n        return 0\n")}
+    rows = [
+        dict(label="caller", function=dict(public=True), source=[f, 8]),
+        dict(ref="invoke", inputs=[], outputs=["answer"], source=[f, 10], local_entry="inner", on_throw="failed"),
+        {"return":["answer"], "source":[f, 10]},
+        dict(label="failed", source=[f, 11]), {"return":[{"literal":0}], "source":[f, 12]},
+        dict(label="inner", function=dict(public=False), source=[f, 1]),
+        dict(ref="attempt", inputs=[], outputs=["value"], source=[f, 3], on_throw="ignored"),
+        {"return":["value"], "source":[f, 3]}, dict(label="ignored", source=[f, 4]), dict(jump="default", source=[f, 5]),
+        dict(label="default"), {"return":[], "source":[f, 6]}]
+    def make(_):
+        return dict(mode="local", outputs=["v"], relations=[dict(output="v", expression={"op":"literal","value":"ok"})])
+
+    graph, proc = compile_rules(files, rows, make)
+    instructions = list(cfg_instructions(graph).values())
+    caught = [ir for ir in instructions if ir["opcode"] == "python_handler_merge"]
+    assert len(caught) == 2
+    thrown, = [ir for ir in instructions if ir["opcode"] == "local_return" and ir["metadata"].get("completion") == "throw"]
+    assert any(ir["inputs"] == thrown["outputs"] for ir in caught)
+    assert any(ir["outputs"] == thrown["inputs"] for ir in caught)
+
+
+def test_protected_call_exposes_two_success_values_and_one_interface():
+    name = "skill/guide.md"
+    files = {name: "Read the supplied document.\nRequest two properties using its key.\nReturn both."}
+    rows = [dict(label="start", function=dict(public=True, params=["q"]), source=[name, 1]),
+            dict(ref="ask", inputs=["q"], outputs=["left", "right"], source=[name, 2], on_throw="propagate"),
+            {"return":["left", "right"], "source":[name, 3]}]
+    evidence = [dict(file=name, start_line=2, end_line=2, reason="This service receives the key.")]
+    locations = {"remote": dict(kind="remote", name="service", evidences=evidence)}
+    def rule(ir):
+        key = dict(path=["key"], property="value")
+        slot = dict(input_index=0, required=[dict(**key, if_present=True)], remainder="independent", reason="Key only.")
+        effect = dict(kind="deliver", target="remote", fields=[0], required=[dict(input_index=0, **key)],
+                      input_contract=dict(inputs=[slot], reason="The key is required.", evidences=evidence))
+        return dict(mode="local", inputs=[0, dict(name="reply", response=0)], outputs=["a","b"],
+                    relations=[dict(output=k, copy_from=dict(input_index=1, path=[k])) for k in ("a","b")],
+                    effects=[effect])
+    graph, proc = compile_rules(files, rows, rule, locations)
+    call, = [ir for ir in cfg_instructions(graph).values() if ir["metadata"].get("protected_action")]
+    record = proc["ir_semantics"][call["id"]]
+    assert [b["output_index"] for b in record["output_bindings"]] == [0, 1]
+    group, = record["segments"]
+    normal, before, after = group["cases"]
+    assert group["outcome"] == {} and not before.get("segments")
+    for case in (normal, after):
+        slot, = case["segments"][0]["ops"][0]["input_contract"]["inputs"]
+        assert slot["required"] == [dict(path=["key"], property="value")]
+    assert [op["op"] for op in after["segments"][0]["ops"]] == ["deliver"]
+
+
+def test_interactive_reply_is_not_another_delivery():
+    name = "skill/guide.md"
+    files = {name: "Given an operator and a change.\nAsk the operator for confirmation.\nReturn the answer."}
+    rows = [dict(label="start", function=dict(public=True, params=["person","prompt"]), source=[name,1]),
+            dict(ref="ask", inputs=["person","prompt"], outputs=["answer"], source=[name,2]),
+            {"return":["answer"], "source":[name,3]}]
+    locations = {"audience": dict(kind="user", name="operator", access_scope="recipient", evidences=[
+        dict(file=name, start_line=2, end_line=2, reason="Ask for confirmation.")])}
+    def make(_):
+        return dict(inputs=[0, 1, dict(name="reply", response=0)], outputs=["reply"],
+                    effects=[dict(kind="deliver", target="audience", receiver=0, fields=[1])])
+    graph, proc = compile_rules(files, rows, make, locations)
+    ask, = [r for r in proc["ir_semantics"].values() if r.get("segments")]
+    call, = ask["segments"][0]["ops"]
+    assert call["op"] == "call" and call["inputs"] == [{"kind":"input", "index":1}]
+    assert call["output"] == "reply" and call["receiver"]["index"] == 0
+
+
+def test_all_unlocated_actions_are_returned_in_one_correction():
+    path = "skill/guide.md"
+    value = {"instructions": [dict(label="begin", source=[path, 1]),
+        dict(ref="read", inputs=[dict(context_key="choice")], outputs=["x"]),
+        dict(ref="format", inputs=["x"], outputs=["y"]), {"return": ["y"], "source": [path, 3]}]}
+    with pytest.raises(StructuralValidationError) as exc:
+        validate_graph(FACTS, value, {"files": {path: "Read.\nFormat.\nReturn."}})
+    assert [d["path"] for d in exc.value.diagnostics] == ["/instructions/1/source", "/instructions/2/source"]
+
+
 def test_ordered_correction_preserves_accepted_rows_and_repairs_real_source_input():
     doc = "skill/plan.md"
     files = {doc: "Use 1.\nReturn it."}

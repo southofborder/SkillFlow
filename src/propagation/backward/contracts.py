@@ -140,8 +140,8 @@ def typed_calls(engine, files):
     need no inferred fields written into their input contracts.
     """
     from skillflow.common.source.typescript import calls_at
-    from skillflow.processing.contracts.runtime import CONTRACT_VERSION
-    if engine.annotation["material"].get("runtime_contract", {}).get("version") != CONTRACT_VERSION:
+    from skillflow.processing.contracts.runtime import RESULT_PATH_VERSIONS
+    if engine.annotation["material"].get("runtime_contract", {}).get("version") not in RESULT_PATH_VERSIONS:
         return
     for key, op in engine.ops.items():
         kind = op["spec"]["op"]
@@ -253,8 +253,8 @@ class InputContracts:
     def request_uses(self, key, output, *, bounded=None):
         """Additional EM19 evidence for this real request, evaluated after propagation."""
         from skillflow.common.source.typescript import calls_at
-        from skillflow.processing.contracts.runtime import CONTRACT_VERSION
-        if not self._compiled or self.engine.annotation["material"]["runtime_contract"]["version"] != CONTRACT_VERSION:
+        from skillflow.processing.contracts.runtime import RESULT_PATH_VERSIONS
+        if not self._compiled or self.engine.annotation["material"]["runtime_contract"]["version"] not in RESULT_PATH_VERSIONS:
             return
         if bounded is not None:
             if output["property"] != "value" or not self.query_facts:

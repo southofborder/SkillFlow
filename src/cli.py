@@ -45,6 +45,8 @@ def main(argv=None):
             print("CLI monitoring could not be written: " + str(error), file=sys.stderr, flush=True)
     # Source-edit evidence belongs to the audit trail, not the public finding list.
     visible = {key: value for key, value in result.items() if key not in {"edits", "input_edges"}}
+    if "detected" in visible:
+        visible = {key: visible[key] for key in ("status", "detected", "doe", "counts")}
     print(json.dumps(visible, ensure_ascii=False, indent=2), flush=True)
     return 0 if result.get("status", "prepared") in {"prepared", "complete", "partial", "diagnostic_complete"} else 1
 

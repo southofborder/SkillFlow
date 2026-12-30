@@ -111,8 +111,11 @@ def _outcome_errors(spec, instruction, definitions, count):
                   if event.case is not None and event.case.group == binding.group]
         labels = {event.case.id: event.case for _, _, event in events}
         case_locals = {name: owner for name, owner in local_cases.items() if owner in labels}
+        normal = {case.case_id for case in binding.cases if case.disposition == "return"}
         for bi, ordinary in enumerate(spec.output_bindings):
-            if _local_names(ordinary.value) & case_locals.keys():
+            names = _local_names(ordinary.value) & case_locals.keys()
+            if names and not (instruction.get("metadata", {}).get("protected_action") and len(normal) == 1
+                              and all(case_locals[name] in normal for name in names)):
                 error(f"/output_bindings/{bi}/value", "case-only locals of a protected outcome require its conditional output ports")
         for _, _, event in iter_scoped_events(spec):
             owner = event.case.id if event.case is not None else None

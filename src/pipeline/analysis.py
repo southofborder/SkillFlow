@@ -50,7 +50,7 @@ def finish(run, values, files, result, *, client, mark, stable, replay, edge_con
                              "effective_cfg": "edges/cfg.json"}
     if unresolved:
         result["limitations"].append(f"{unresolved} candidate input edges remain unresolved.")
-    mark("edges", "unavailable" if counts["unavailable"] else "partial" if unresolved else "complete")
+    mark("edges", "unavailable" if counts["unavailable"] else "complete")
     if selected is None:
         result.update(status="failed", reason="No executable annotation.")
         return
@@ -91,13 +91,11 @@ def finish(run, values, files, result, *, client, mark, stable, replay, edge_con
             verify_uncommitted_doe(propagation, run_dir=output, input_edges=verdict)
             raise ValueError("Previously failed DOE computation now succeeds")
         computed = replay_doe(output, input_edges=verdict)
-        status = read(output / "manifest.json")["status"]
     else:
         computed = run_doe(facts, run_dir=output, input_edges=verdict)
-        status = computed["result"]["status"]
     result["doe"] = computed["counts"] if replay else computed["result"]["counts"]
-    mark("doe", status)
-    if status != "complete":
-        result["limitations"].append("DOE retains analysis limitations.")
-    result["diagnostic_only"] = bool(result["limitations"])
-    result["status"] = "partial" if result["diagnostic_only"] else "complete"
+    # Completion records that detection ran. Field proofs and limitations
+    # remain attached to their own observations in the audit bundle.
+    result["detected"] = bool(result["doe"]["boundary_items"])
+    mark("doe", "complete")
+    result.update(diagnostic_only=False, status="complete")

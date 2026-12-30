@@ -88,7 +88,7 @@ def complete_outcomes(ir, record, locations):
     boundary = None
     collection = _member_failures(segments)
     pure = ir.get("opcode") == "value" and _pure_values(segments)
-    compound = pure and (len(record.get("output_bindings", ())) > 1 or any("cases" in s for s in segments))
+    compound = pure and any("cases" in s for s in segments)
     if collection is not None or compound:
         # Local choices have private names. Keep those choices in sequence
         # and publish the computed ports only at the successful exit.
@@ -121,11 +121,10 @@ def complete_outcomes(ir, record, locations):
     outcome = {}
     normal = {"name": "completed", "phase": "normal", "disposition": "return",
               "condition": "The source action completes normally.", "segments": body}
-    bindings = [] if compound else record.pop("output_bindings", [])
-    if bindings:
-        if len(bindings) != 1:
-            raise ValueError("Bind one ordinary result per protected action, omitting the error port.")
-        binding, = bindings
+    # Multiple ordinary values share the normal continuation. Keep their
+    # existing port bindings instead of interpreting the second as an error.
+    if not compound and len(record.get("output_bindings", ())) == 1:
+        binding, = record.pop("output_bindings")
         outcome["return_index"] = binding["output_index"]
         normal["yield"] = binding["value"]
 

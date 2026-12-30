@@ -101,7 +101,7 @@ def prepare_sensitivity_review(facts, task=None, annotation=None, demand_candida
     demand_result = engine.solve(queue_order=queue_order)
     result = SensitivityEngine(engine, demand_result, index["declarations"]).solve()
     # Both solvers produced fresh snapshots. Copy only at the public accessors.
-    return SensitivityReview(result, index, demand_result, exposure_summary(result, engine))
+    return SensitivityReview(result, index, demand_result, exposure_summary(result, engine, demand_result))
 
 
 def prepare_joint_sensitivity_review(facts, annotation, *, queue_order="fifo", input_contract_review=None,
@@ -390,6 +390,6 @@ def validate_sensitivity_result(result, facts=None, task=None, annotation=None,
         or any(c["status"] == "not_established" for c in value["constraints"]["checks"].values())):
         raise ValueError("Incomplete sensitivity material cannot be complete")
     if expected_exposure is not None and (reference_engine is None or
-            canonical_sha256(expected_exposure) != canonical_sha256(exposure_summary(value, reference_engine))):
+            canonical_sha256(expected_exposure) != canonical_sha256(exposure_summary(value, reference_engine, expected_demand))):
         raise ValueError("Formal DOE exposure summary differs from the verified evidence")
     return deepcopy(value)

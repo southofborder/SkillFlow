@@ -62,7 +62,7 @@ def _source_sites(blocks, files):
             members[s["file"], s["start_line"], s["end_line"]][tuple(member["path"])] = member
     for b in blocks.values():
         for op in b["operations"]:
-            if op["opcode"] == "receive" or "value_start" in op.get("metadata", {}):
+            if op["opcode"] == "receive" or "value_start" in op.get("metadata", {}) or op.get("metadata", {}).get("transfer_predecessors"):
                 continue
             span = op["source"]
             calls = calls_at(span, files)

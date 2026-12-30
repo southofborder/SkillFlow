@@ -1412,11 +1412,11 @@ class TransferInterpreter:
         self._entry_inputs = {}
         uncertain = typed_spec.order == "partial"
         outcomes = []
-        # A protected value computation can produce several normal results.
+        # A protected action can produce several normal results.
         # They all belong to this occurrence, including when the loop re-enters it.
         failed_values = {c.case_id for group in typed_spec.outcome_bindings
                          for c in group.cases if c.disposition == "throw"} if (
-            ir.get("opcode") == "value" and ir.get("metadata", {}).get("protected_action")) else set()
+            ir.get("metadata", {}).get("protected_action")) else set()
         try:
             arrangements = self._arrangements(ir, typed_spec.events, mapping(entry_state), {}, uncertain=uncertain)
             for state, locals_, records, diagnostics, trace in arrangements:

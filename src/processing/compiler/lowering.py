@@ -36,16 +36,15 @@ def _interface(effect, reason, evidence):
 
 
 def _invocation(effect, reason, evidence):
+    from skillflow.processing.compiler.declared_inputs import add_required
     results = {"result_needs": effect["result_needs"]} if effect.get("result_needs") else {}
     if effect.get("input_contract") is not None:
-        return {**deepcopy(effect["input_contract"]), **results}
+        contract = deepcopy(effect["input_contract"])
+        add_required(contract["inputs"], effect.get("required") or ())
+        return {**contract, **results}
     rows = [{"input_index": i, "required": [], "remainder": "independent", "reason": reason}
             for i in range(len(effect["fields"]))]
-    for field in effect.get("required") or []:
-        index = field["input_index"]
-        if index >= len(rows):
-            raise ValueError("Interface index must address a delivered argument")
-        rows[index]["required"].append({k: v for k, v in field.items() if k != "input_index"})
+    add_required(rows, effect.get("required") or ())
     for row in rows:
         # Positive claims cover only those paths. A whole-value requirement
         # already exhausts its argument, including when presence is conditional.

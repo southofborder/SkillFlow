@@ -15,6 +15,47 @@ def _span(value):
     return value
 
 
+def _locate_transfers(blocks, unlocated):
+    """An empty arm inherits its control source. A pure join cites the
+    incoming transfers, never an unrelated expression that follows it.
+    """
+    from skillflow.common.validation import StructuralValidationError
+
+    ends = {b["ref"]: b["exit"] for b in blocks}
+    incoming = {}
+    for ref, end in ends.items():
+        for arm in end.get("arms", []):
+            incoming.setdefault(arm["target"], []).append(ref)
+        if end["kind"] == "jump":
+            incoming.setdefault(end["target"], []).append(ref)
+
+    def origin(ref):
+        seen = set()
+        while ref in ends and ref not in seen:
+            end = ends[ref]
+            if end["source"] or end["kind"] != "jump" or len(incoming.get(ref, ())) != 1:
+                return end["source"]
+            seen.add(ref)
+            ref, = incoming[ref]
+
+    missing = []
+    for index, op in unlocated:
+        spans = [origin(p) for p in op["metadata"].get("transfer_predecessors", ())]
+        if (spans and len(op["outputs"]) == 1 and op["opcode"] == "value" and "on_throw" not in op["metadata"]
+                and all(isinstance(s, dict) and {"file", "start_line", "end_line"} <= s.keys() for s in spans)
+                and all(s["file"] == spans[0]["file"] for s in spans)):
+            op["source"] = dict(file=spans[0]["file"], start_line=min(s["start_line"] for s in spans),
+                                end_line=max(s["end_line"] for s in spans))
+        else:
+            missing.append(dict(code="source_required", path=f"/instructions/{index}/source",
+                                message="Give the physical source [file, first line, optional last line] for this action."))
+    if missing:
+        raise StructuralValidationError(missing)
+    for ref, end in ends.items():
+        if not end["source"] and end["kind"] == "jump":
+            end["source"] = origin(ref)
+
+
 def edit_rows(value, patch):
     from skillflow.common.validation import structural_error
     rows = value["instructions"]
@@ -132,10 +173,12 @@ def _action(row, source, label):
 def ordered_facts(value, files):
     """Translate label/operation/terminator rows into the established CFG protocol."""
     from skillflow.cfg.construction.exceptions import complete_failure_routes
+    from skillflow.cfg.construction.python_handlers import complete_python_routes
     from skillflow.cfg.construction.local_updates import infer_updates
     from skillflow.cfg.construction.local_versions import bind_versions
     from skillflow.cfg.construction.arguments import bind_source_arguments
     rows = deepcopy(value["instructions"])
+    unlocated = []
     catalogue = entry_catalogue(files)
     blocks = []
     current = None
@@ -159,36 +202,26 @@ def ordered_facts(value, files):
                 continue
             if current is None or "exit" in current:
                 raise ValueError("Start this region with a label")
-            if source is None and "ref" in row:
-                raise ValueError("An instruction needs a physical source span")
             last = source or last
             exit_row = _finish(row, last)
             if exit_row:
                 current["exit"] = exit_row
             else:
-                current["operations"].append(_action(row, source, current["ref"]))
+                op = _action(row, source, current["ref"])
+                current["operations"].append(op)
+                if not source:
+                    unlocated.append((index, op))
         except (KeyError, IndexError, AttributeError, TypeError, ValueError) as error:
             raise ValueError(f"instructions/{index}: {error}") from error
     if not blocks or "exit" not in blocks[-1]:
         raise ValueError("The last region needs a return, throw, jump or branch")
-    # An empty arm carries the branch's own source, even with a forward label.
-    incoming = {}
-    for block in blocks:
-        end = block["exit"]
-        for arm in end.get("arms", []):
-            incoming.setdefault(arm["target"], []).append(end["source"])
-        if end["kind"] == "jump":
-            incoming.setdefault(end["target"], []).append(end["source"])
-    for block in blocks:
-        end = block["exit"]
-        origins = incoming.get(block["ref"], [])
-        if end["kind"] == "jump" and not end["source"] and len(origins) == 1:
-            end["source"] = origins[0]
+    _locate_transfers(blocks, unlocated)
     facts = dict(entry=value.get("entry", blocks[0]["ref"]), blocks=blocks)
     bind_source_arguments(blocks, files)
     bind_local_targets(facts, files)
     split_context_entries(facts)
     complete_failure_routes(facts, files)
+    complete_python_routes(facts, files)
     bind_versions(facts["blocks"], infer_updates(facts["blocks"], files))
     return facts
 
@@ -208,7 +241,7 @@ def bind_local_targets(facts, files):
                  if op["opcode"] == "value" and not op["inputs"] and len(op["outputs"]) == 1}
     for b in facts["blocks"]:
         for op in b["operations"]:
-            if op["opcode"] == "receive" or "value_start" in op["metadata"]:
+            if op["opcode"] == "receive" or "value_start" in op["metadata"] or op["metadata"].get("transfer_predecessors"):
                 continue
             span = op["source"]
             if not isinstance(span, dict):

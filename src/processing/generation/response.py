@@ -736,6 +736,12 @@ def _expand(raw, material, *, processing_only=False, validation_gaps=(), _sensit
                     if segment.get("output") is not None:
                         names[segment["output"]] = yields[0] if len(yields) == 1 else {"kind": "alternatives", "items": yields}
                     if outcome is not None:
+                        # Ordinary ports of a protected computation are published together
+                        # on its normal exit. Resolve their case-private locals there.
+                        normal = [ci for ci, c in enumerate(segment["cases"]) if c["disposition"] == "return"]
+                        if len(normal) == 1 and len(result["output_bindings"]) > 1:
+                            local = case_maps[(*wp[2:], "cases", normal[0])]
+                            result["output_bindings"] = refs(result["output_bindings"], local)
                         position = len(result.setdefault("outcome_bindings", []))
                         binding = {"group": group, **deepcopy(outcome), "cases": outcome_cases}
                         result["outcome_bindings"].append(binding)

@@ -183,8 +183,8 @@ For an object-or-null handle test object. In choices truthy follows JS/TS truthi
 Keep {} defaults distinct from false or null. When the normal successor selects a member, yield the raw
 response. Project a response once at its actual consumer. An exact expressions supplement may target
 path=["segments",i] when its referenced input fields identify one derived scalar in that unit.
-For protected_action the program supplies the error path and result routing. Give the successful
-unit only, without synthetic exception outputs. Keep the real receiver, request fields, response
+For protected_action provide all normal outputs in order, including unused ones. Only an explicit
+throw_output is exceptional. The program supplies its routing. Keep the real receiver, request fields, response
 and status updates. Use explicit cases only for additional source-specific behavior such as a
 write completed before a later failure. For manual cases use the following phase convention.
 Preserve the actual boundary. Calling a local SDK does not establish a remote send. Use local_error

@@ -24,14 +24,14 @@ def load_prepared_material(directory, manifest):
         raise ValueError("Expected a completed document-guided annotation")
     parts = source_parts(directory)
     task = load_task_run(resolve_run_reference(directory, manifest["task_run_ref"]))["task"]
-    # The retained v23 annotation pins its own (read-only) interface rules.
-    if manifest["identity"] == "skillflow-document-annotation-v23":
+    from skillflow.pipeline.stages import ANNOTATION_IDENTITY
+    if manifest["identity"] != ANNOTATION_IDENTITY:
         from skillflow.processing.contracts.runtime import validate_runtime_contract
         runtime = validate_runtime_contract(parts["runtime_contract"], read_only=True)
-        if runtime["version"] != "skillflow-abstract-runtime-v23":
+        if runtime["version"] != manifest["identity"].replace("document-annotation", "abstract-runtime"):
             raise ValueError("Archived runtime contract differs from its annotation producer")
         value = prepare_material(parts["source"], parts["cfg"], task_baseline=task)
-        value.update(version="security-profile-v24", runtime_contract=runtime)
+        value.update(runtime_contract=runtime)
     else:
         value = checked_material({"version": SCHEMA_VERSION, **parts, "task": task})
     if manifest["material_sha256"] != canonical_sha256(value):

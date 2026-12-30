@@ -2,6 +2,7 @@
 from collections import defaultdict
 
 from skillflow.cfg.construction.python_handlers import BYPASS, MATCH, _handler
+from skillflow.common.source.python_exceptions import throwing_producer
 
 
 def handler_transfers(cfg, files):
@@ -26,9 +27,8 @@ def handler_transfers(cfg, files):
             if extra and pred == extra[0]:
                 rows.append(recv(op, pred, extra[1]))
                 continue
-            producer, end = blocks[pred]["instructions"][-2:]
-            route = end["metadata"].get("outcome_dispatch", {})
-            if route.get("on_throw") != block["block_id"] or producer["id"] != route.get("producer"):
+            producer = throwing_producer(blocks[pred], block["block_id"])
+            if not producer:
                 raise ValueError("Exceptional entry requires its protected producer's throw edge")
             outputs = {v["identifier"] for v in producer["outputs"]}
             matched = [v["identifier"] for v in op["inputs"] if v.get("identifier") in outputs]
@@ -64,6 +64,10 @@ def handler_transfers(cfg, files):
                      "selector": typed, "true_target": targets[MATCH], "false_target": targets[BYPASS]})
         bind = blocks[targets[MATCH]]["instructions"][0]
         outer = blocks[targets[BYPASS]]
+        first = outer["instructions"][0]
+        if (first["opcode"] == "local_return" and first["metadata"].get("completion") == "throw"
+                and merge["outputs"][0] in first["inputs"]):
+            continue  # The inlined return already selects the exception on this edge.
         if len(outer["instructions"]) == 1:
             escape = outer["instructions"][0]
             if (escape["opcode"] != "return" or escape["inputs"] != merge["outputs"]

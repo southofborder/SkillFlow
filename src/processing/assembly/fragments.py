@@ -536,7 +536,13 @@ def _validate_lowered(kind, raw, material, processing=None, *, validation_gaps=(
         arrays = sequence_observations(projected, material)
         checks = observation_diagnostics(material["task"], material["cfg"], processing, projected, seen, arrays=arrays)
         diagnostics.extend(_reindex_diagnostics(checks, record_origins))
-        wire, origins = _wire(processing, projected, {}, material["cfg"], task=material["task"])
+        try:
+            wire, origins = _wire(processing, projected, {}, material["cfg"], task=material["task"])
+        except StructuralValidationError as error:
+            # A malformed earlier row may have been omitted from this diagnostic
+            # projection. Corrections always address the submitted array.
+            diagnostics.extend(_reindex_diagnostics(error.diagnostics, record_origins))
+            raise _fragment_error(kind, value, diagnostics) from error
         if check_observations:
             from skillflow.task.correspondence.validation import content_checks
             gaps = content_checks(material["task"], material["cfg"], processing, projected, wire)

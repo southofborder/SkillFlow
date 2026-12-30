@@ -6,7 +6,9 @@ import json
 from skillflow.doe.boundaries.sensitivity import sensitivity_status
 from skillflow.cfg.ir.entries import entry_roots
 from skillflow.cfg.ir.references import target_key
-from skillflow.doe.necessity.compare import range_counts
+from skillflow.doe.necessity.compare import _at_version
+from skillflow.processing.contracts.ranges import overlaps
+from skillflow.propagation.backward.overlap import demand_overlap
 
 
 def _must_pass_write(index, writer, reader):
@@ -104,18 +106,67 @@ def _chains(groups, parents):
     return [dict(first=first, items=[i for _, i in sorted(ids)]) for first, ids in chains.items()]
 
 
-def exposure_summary(result, engine):
+def _narrower_use(row, assessment, derivations, purposes):
+    """A named field delivered alongside a narrower use can merit audit
+    even when an opaque consumer prevents proving a safe source edit.
+    A silent port or a whole-object upper bound alone supplies no such use.
+    """
+    if (row["view"] != "payload" or row["presence"] != "present" or not assessment
+            or row["basis"] not in {"retention_bound", "missing_evidence"}):
+        return []
+    # A missing information binding in this recipient's own scope can
+    # explain the apparent difference between two siblings.
+    if any(p["remainder"] == "unresolved" and overlaps(p["path"], row["path"])
+           for p in purposes.get((row["operation_id"], row["input_index"]), ())):
+        return []
+    refs = set()
+    version = row["data_id"]
+    for _, use in _at_version(assessment, version, derivations):
+        for ref in use["demand_refs"]:
+            goal = derivations[ref]
+            if version not in goal.get("outcome_data_ids", goal["node"]["data_ids"]):
+                continue
+            if demand_overlap(row, goal) != "none":
+                if not goal["conservative"] or goal["path"]:
+                    return []
+            elif (not goal["conservative"] and goal["property"] == "value" and not goal["each"]
+                  and goal["path"] and isinstance(goal["path"][-1], str) and goal["path"][:-1] == row["path"][:-1]
+                  and {"task_value", "processing_boundary"}.intersection(goal["rules"])):
+                refs.add(ref)
+    return sorted(refs)
+
+
+def exposure_summary(result, engine, demand=None):
     """Report at delivery ports. Keep the raw indices for verification, not a second proof graph."""
     groups, ports, occurrences = {}, defaultdict(set), []
-    stats = Counter()
+    assessments = {a["id"]: a for a in (demand or {}).get("input_assessments", ()) if a["node_kind"] == "op_input"}
+    by_view = Counter()
+    proofs = 0
     for sink in result["sinks"]:
         b = sink["boundary"]
         ir = b["instruction_id"]
         meta = engine.index.instructions[ir].get("metadata", {})
         for offset, r in enumerate(sink["necessity"]):
-            stats[r["status"]] += 1
-            if r["status"] != "Excess":
+            refs = []
+            if r["status"] == "Excess":
+                basis = r["basis"]
+                proofs += 1
+            elif (r["status"] == "Unresolved" and r["property"] == "value" and r["path"]
+                  and isinstance(r["path"][-1], str) and not r["excluded_paths"]
+                  and r["basis"] in {"retention_bound", "missing_evidence", "conditional_presence"}
+                  and r.get("member_contract") != "required" and not r.get("purposes")):
+                if r.get("independent_refs") and (r["presence"] == "present" or
+                        r["presence"] == "conditional" and r.get("member_evidence", {}).get("present")):
+                    basis = "independent_content"
+                else:
+                    refs = _narrower_use(r, assessments.get(r.get("assessment_id")),
+                                         (demand or {}).get("derivations", {}), engine.purpose_ranges)
+                    if not refs:
+                        continue
+                    basis = "narrower_use"
+            else:
                 continue
+            by_view[r["view"]] += 1
             fields = {k: r[k] for k in ("input_index", "view", "carrier_path", "part_index",
                                         "source_input_index", "property", "path", "excluded_paths") if k in r}
             at = (sink["id"], target_key(fields))
@@ -129,8 +180,12 @@ def exposure_summary(result, engine):
                 item["presence"] = "conditional"
             purposes = {p["requirement_id"] for p in r.get("purposes", ())}
             purposes.update(x.split("/")[0] for x in r.get("independent_refs", ()))
+            if refs:
+                purposes.update(demand["derivations"][ref]["requirement_id"] for ref in refs)
+                evidence = item["evidence"]
+                evidence["demand_refs"] = sorted(set(evidence.get("demand_refs", ())).union(refs))
             item["requirements"] = sorted(purposes.union(item["requirements"]))
-            item["bases"] = sorted({r["basis"], *item["bases"]})
+            item["bases"] = sorted({basis, *item["bases"]})
             item["evidence"]["ranges"].append(offset)
             labels = item["sensitivity"]
             grade = sensitivity_status(r)
@@ -145,10 +200,10 @@ def exposure_summary(result, engine):
         for identity, r in occurrences:
             parents[identity].add(_previous(engine, r, ports))
     chains = _chains(items, parents)
-    return dict(status=result["status"], counts=dict(boundary_items=len(items), chains=len(chains),
+    return dict(status="complete", detected=bool(items), counts=dict(boundary_items=len(items), chains=len(chains),
         continuations=len(items)-len(chains), source_patterns=len({_pattern(i) for i in items}),
-        excess_ranges=stats["Excess"], unresolved_ranges=stats["Unresolved"], required_ranges=stats["Required"]),
-        by_view=range_counts(result["sinks"]), items=items, chains=chains)
+        excess_ranges=proofs, risk_ranges=sum(by_view.values())),
+        by_view=dict(by_view), items=items, chains=chains)
 
 
 def _pattern(item):
@@ -199,14 +254,15 @@ def report_chunks(summary, *, markdown=False):
     def paragraph(value):
         return text(value) + "\n\n" if markdown else "<p>" + text(value) + "</p>"
 
-    yield paragraph(f'确认 {c["boundary_items"]} 项过度交付，涉及 {c["source_patterns"]} 种源码位置与字段组合，'
-                    f'共 {c["excess_ranges"]} 条范围证据。静态调用上下文的数量不代表运行次数。')
+    if not c["boundary_items"]:
+        yield paragraph("未检出 DOE 风险。")
+    else:
+        yield paragraph(f'检出 {c["boundary_items"]} 项 DOE 风险，涉及 {c["source_patterns"]} 种源码位置与字段组合，'
+                         f'共 {c["risk_ranges"]} 条范围证据。静态调用上下文的数量不代表运行次数。')
     yield paragraph(f'有证据的连续转交 {c["continuations"]} 处。归并后展示 {c["chains"]} 组，'
                     '没有可证明传递关系的事项分别显示。')
-    yield paragraph(f'分析状态为 {summary["status"]}。另有 {c["unresolved_ranges"]} 条范围证据未决，'
-                    '未计入确认项。未标注敏感性的信息仍可能含有敏感内容。')
-    grades = dict(confirmed="敏感原值", possible="可能携带敏感信息", influence="仅有派生影响",
-                  unlabelled="未标注敏感性", unreviewed="未核实敏感性")
+    grades = dict(confirmed="敏感原值", possible="关联敏感来源", influence="仅有派生影响",
+                  unlabelled="无敏感标注", unreviewed="未标注")
     items = {a["id"]: a for a in summary["items"]}
     batches = defaultdict(list)
     for chain in summary["chains"]:
@@ -224,9 +280,14 @@ def report_chunks(summary, *, markdown=False):
             for i in chain["items"]:
                 x = items[i]
                 previous = x.get("continued_from")
-                origin = "本组首次证实" if not previous else "延续自 " + previous["item"]
+                origin = "本组首次检出" if not previous else "延续自 " + previous["item"]
                 when = "仅在成员存在时" if x["presence"] == "conditional" else "在对应交付发生时"
-                basis = "超出已核定用途" if "outside_purpose" in x["bases"] else "保持必要行为无需该信息"
+                if "joint_omission" in x["bases"]:
+                    basis = "保持必要行为无需该信息"
+                elif "narrower_use" in x["bases"]:
+                    basis = "交付包含同一输入所需字段之外的信息，列入人工审计"
+                else:
+                    basis = "超出已核定用途"
                 labels = "、".join(f"{grades[k]} {n}" for k, n in sorted(x["sensitivity"].items()))
                 uses = "涉及 " + "、".join(x["requirements"]) + "。" if x["requirements"] else ""
                 body = (f'{i} · {origin} · {_place(x)} · {x["instruction_id"]} · 输入 {x["input_index"]} → '

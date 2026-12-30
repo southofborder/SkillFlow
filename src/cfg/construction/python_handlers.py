@@ -102,6 +102,84 @@ def _incoming(blocks, target):
     return [b for b in blocks.values() if target in _edges(b)]
 
 
+def complete_python_routes(facts, files):
+    """Lower a simple typed except before checking a local caller's exits.
+
+    An ordered graph describes the handler body. The Python clause supplies
+    the type test and its unmatched exception, even when the body is pass.
+    """
+    from skillflow.cfg.construction.exceptions import _name
+    from skillflow.cfg.construction.calls import _text
+    blocks = {b["ref"]: b for b in facts["blocks"]}
+    groups = {}
+    for block in blocks.values():
+        end = block["exit"]
+        pos = source_span(end)
+        if not pos or not pos["file"].endswith(".py"):
+            continue
+        if end["kind"] == "return" and not end["values"] and _text(pos, files).split("#")[0].strip() == "return":
+            end["values"] = [{"literal": None}]
+        if end["kind"] != "outcome_dispatch" or end["on_throw"] not in blocks:
+            continue
+        body = blocks[end["on_throw"]]
+        site = source_span((body["operations"] or [body["exit"]])[0])
+        if not site or site["file"] != pos["file"]:
+            continue
+        handlers = _handlers(files.get(pos["file"], ""))
+        for line, (classes, handler, suite) in handlers.items():
+            if (not classes or not any(s.lineno <= pos["start_line"] <= pos["end_line"] <= s.end_lineno for s in suite)
+                    or not handler.lineno <= site["start_line"] <= handler.end_lineno):
+                continue
+            if body["exit"]["kind"] == "branch" and source_span(body["exit"]) == site and site["start_line"] == line:
+                continue  # An explicit match is checked by split_handler_admission.
+            tree, _ = _parsed(files[pos["file"]])
+            if any(isinstance(t, ast.Try) and t.lineno < suite[0].lineno and handler.end_lineno <= t.end_lineno
+                   and handler not in t.handlers for t in ast.walk(tree)):
+                continue  # The enclosing continuation is not a direct exit.
+            groups.setdefault((body["ref"], pos["file"], line), []).append(block)
+    names = {name for b in blocks.values() for op in b["operations"] for name in op["outputs"]}
+    for (target, file, line), incoming in groups.items():
+        body = blocks[target]
+        span = dict(file=file, start_line=line, end_line=line)
+        first = body["operations"][0] if body["operations"] else None
+        merge = first and first.get("metadata", {}).get("transfer_predecessors")
+        if merge and (len(first["outputs"]) != 1 or not _throw_inputs(incoming, target, first["inputs"])):
+            continue
+        if merge and {pred["operations"][-1].get("metadata", {}).get("throw_output") for pred in incoming} != {
+                v["result"] for v in first["inputs"]}:
+            continue
+        ports = []
+        for pred in incoming:
+            op = pred["operations"][-1]
+            port = op.setdefault("metadata", {}).get("throw_output")
+            if not port:
+                port = _name(names, pred["ref"] + ".raised")
+                names.add(port)
+                op["metadata"]["throw_output"] = port
+                op["outputs"].append(port)
+            ports.append({"result": port})
+        if merge:
+            bind = body["operations"].pop(0)
+            thrown, = bind["outputs"]
+        else:
+            thrown = _name(names, target + ".incoming")
+            names.add(thrown)
+            bind = dict(ref="incoming_exception", inputs=ports, outputs=[thrown],
+                        metadata={"transfer_predecessors": [p["ref"] for p in incoming]})
+        bind.update(opcode="python_handler_merge", role="value", source=span)
+        gate = _name(blocks, target + ".exception_match")
+        bypass = _name(blocks, target + ".unmatched")
+        for pred in incoming:
+            pred["exit"]["on_throw"] = gate
+        blocks[gate] = dict(ref=gate, source_kind="normal", operations=[bind], exit=dict(
+            kind="branch", source=span, conditions=[{"result": thrown}],
+            arms=[dict(target=target, condition=MATCH), dict(target=bypass, condition=BYPASS)]))
+        blocks[bypass] = dict(ref=bypass, source_kind="normal", operations=[], exit=dict(
+            kind="return", source=span, values=[{"result": thrown}],
+            metadata=dict(completion="throw", disposition="propagate")))
+    facts["blocks"] = list(blocks.values())
+
+
 def _throw_inputs(rows, target, inputs):
     """Require a unique result of the typed failing producer for each predecessor."""
     values = []
