@@ -112,3 +112,28 @@ def test_shared_citation_moves_once_and_literal_payload_is_opaque():
     bind_evidence(row, {"old": "next", "next": "last"})
     assert cite["target"]["instruction_id"] == "next"
     assert payload["evidences"][0]["target"]["instruction_id"] == "old"
+
+
+def test_one_gap_can_bind_distinct_data_entries_at_the_same_instruction():
+    from skillflow.common.llm.recording import canonical_sha256
+    from skillflow.processing.assembly.revision import SENSITIVITY_IDENTITY
+    from skillflow.processing.sensitivity.revision import merge_sensitivity_revision
+
+    gap = dict(instruction_id="read", missing_entry="Service result")
+    prior = dict(entry_gaps=[gap])
+    catalogue = {name: dict(accesses=[dict(instruction_id=owner)]) for name, owner in
+                 (("ok", "read"), ("after_send", "read"), ("unrelated", "next"))}
+    scope = dict(identity=SENSITIVITY_IDENTITY, candidate_sha256=canonical_sha256(prior),
+                 slots=dict(read=dict(prior_entry_gaps=[gap])), entry_catalogue=catalogue,
+                 removed_instruction_ids=[], unmodeled_declaration_owners=[])
+    scope["scope_sha256"] = canonical_sha256(scope)
+    links = [dict(gap_sha256=canonical_sha256(gap), entry_id=name, reason="Result on " + name)
+             for name in ("ok", "after_send")]
+    row = dict(instruction_id="read", declarations=[], resolved_entry_gaps=links)
+    assert merge_sensitivity_revision(prior, scope, dict(slots=[row]))["entry_gaps"] == []
+    assert prior["entry_gaps"] == [gap]
+    with pytest.raises(StructuralValidationError):
+        merge_sensitivity_revision(prior, scope, dict(slots=[dict(row, entry_gaps=[gap])]))
+    links[-1]["entry_id"] = "unrelated"
+    with pytest.raises(StructuralValidationError):
+        merge_sensitivity_revision(prior, scope, dict(slots=[row]))

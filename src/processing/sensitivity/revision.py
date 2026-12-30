@@ -138,6 +138,9 @@ def merge_sensitivity_revision(previous, scope, response, *, files=None):
             raise structural_error("sensitivity_revision_identity", path + "/instruction_id", "Use each authorized instruction_id at most once.")
         declarations = row["declarations"]
         prior = slots[ir]["prior_entry_gaps"]
+        # One reported gap may now have entries on several outcomes.
+        # Validate every binding, then retire the source gap once.
+        prior_ids = {canonical_sha256(gap) for gap in prior}
         resolved_ids = set()
         submitted_gaps = row.get("entry_gaps", [])
         if not isinstance(submitted_gaps, list) or not isinstance(row.get("resolved_entry_gaps", []), list):
@@ -146,12 +149,11 @@ def merge_sensitivity_revision(previous, scope, response, *, files=None):
             if (not isinstance(evidence, dict) or set(evidence) != {"gap_sha256", "entry_id", "reason"}
                     or not isinstance(evidence["reason"], str) or not evidence["reason"].strip()
                     or not isinstance(evidence["gap_sha256"], str) or not isinstance(evidence["entry_id"], str)
-                    or evidence["gap_sha256"] in resolved_ids
-                    or evidence["gap_sha256"] not in {canonical_sha256(gap) for gap in prior}
+                    or evidence["gap_sha256"] not in prior_ids
                     or not any(site["instruction_id"] == ir for site in
                         scope["entry_catalogue"].get(evidence["entry_id"], {}).get("accesses", []))):
                 raise structural_error("ingress_gap_resolution", path + "/resolved_entry_gaps",
-                    "Identify a distinct prior gap by its digest, a current data entry at this instruction and the source relationship.")
+                    "Identify the prior gap by its digest, a current data entry at this instruction and the source relationship.")
             resolved_ids.add(evidence["gap_sha256"])
         if resolved_ids & {canonical_sha256(gap) for gap in submitted_gaps}:
             raise structural_error("ingress_gap_resolution", path, "An entry gap cannot be both retained and resolved.")

@@ -305,3 +305,53 @@ def test_receiver_uses_bound_object_without_adding_a_payload_argument():
     bind_unit_receiver(ir, {"segments":[dict(ops=[call])]}, {}, {}, {"skill/api.ts":ir["metadata"]["script_content"]})
     assert call["receiver"] == dict(kind="input", index=0)
     assert call["inputs"] == [dict(kind="input", index=1)]
+
+
+def _conditional_loop():
+    f = "skill/loop.md"
+    files = {f: "Start with two values.\nCheck for another item.\nSkip empty items.\n"
+                "Update just the first value.\nReturn the pair."}
+    rows = [
+        dict(label="start"), dict(ref="init", inputs=[dict(literal=0)], outputs=["seed"], source=[f, 1]),
+        dict(label="head"),
+        *[dict(ref="select_" + n, outputs=[n], inputs=[
+            {"from": "start", "result": "seed"}, {"from": "skip", "result": n},
+            {"from": "take", "result": "updated" if n == "x" else n}]) for n in ("x", "y")],
+        {"branch": "x", "then": "scan", "else": "done", "source": [f, 2]},
+        dict(label="scan"), {"branch": "y", "then": "take", "else": "skip", "source": [f, 3]},
+        dict(label="skip"), dict(jump="head", source=[f, 3]),
+        dict(label="take"), dict(ref="edit", inputs=["x"], outputs=["updated"], source=[f, 4]),
+        dict(jump="head", source=[f, 4]),
+        dict(label="done"), {"return": ["x", "y"], "source": [f, 5]}]
+    return files, rows
+
+
+def test_each_back_edge_carries_only_the_values_unchanged_on_that_edge():
+    files, rows = _conditional_loop()
+    cfg, proc = compile_rules(files, rows, lambda ir: dict(mode="local", outputs=[0]))
+    ops = list(cfg_instructions(cfg).values())
+    by_result = {v["identifier"]: op for op in ops for v in op["outputs"]}
+    x, y = [op for op in ops if len(op["inputs"]) == 3]
+    for merge, slots in ((x, [1]), (y, [1, 2])):
+        assert merge["inputs"][0] == ops[0]["outputs"][0]
+        for i in slots:
+            carrier = by_result[merge["inputs"][i]["identifier"]]
+            assert carrier["inputs"] == merge["outputs"]
+            assert proc["ir_semantics"][carrier["id"]]["output_bindings"] == [
+                dict(output_index=0, value=dict(kind="input", index=0))]
+    assert by_result[x["inputs"][2]["identifier"]]["metadata"]["origin_ref"].endswith("/edit")
+
+
+@pytest.mark.parametrize("bad", ["initial", "bypass", "ordinary"])
+def test_only_a_real_back_edge_can_reuse_the_merge_result(bad):
+    files, rows = _conditional_loop()
+    f, = files
+    if bad == "initial":
+        rows[3]["inputs"][0]["result"] = "x"
+    elif bad == "bypass":
+        rows.insert(2, {"branch": "seed", "then": "head", "else": "skip", "source": [f, 1]})
+    else:
+        rows[11]["inputs"] = ["updated"]
+    result = assemble_graph_facts(dict(entry="start", instructions=rows), files=files,
+                                  require_local_definitions=True, defer_calls=True)
+    assert "result_read_before_definition" in {g["code"] for g in result.gaps}

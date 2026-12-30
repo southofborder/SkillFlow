@@ -186,6 +186,7 @@ def ordered_facts(value, files):
     from skillflow.cfg.construction.python_handlers import complete_python_routes
     from skillflow.cfg.construction.local_updates import infer_updates
     from skillflow.cfg.construction.local_versions import bind_versions
+    from skillflow.cfg.instantiation.collections import carry_loop_values
     from skillflow.cfg.construction.arguments import bind_source_arguments
     rows = deepcopy(value["instructions"])
     unlocated = []
@@ -233,6 +234,7 @@ def ordered_facts(value, files):
     complete_failure_routes(facts, files)
     complete_python_routes(facts, files)
     bind_versions(facts["blocks"], infer_updates(facts["blocks"], files))
+    carry_loop_values(facts)
     return facts
 
 

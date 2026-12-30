@@ -84,6 +84,45 @@ def _declared_updates(blocks, back, header, seed_block, exit_block, files):
     return seed, versions, updates, paired
 
 
+def carry_loop_values(facts):
+    """A merge can select its previous value on a back edge. Make the
+    edge's identity transfer explicit so the header never reads itself.
+    """
+    from skillflow.cfg.construction.exceptions import _name
+
+    blocks = {b["ref"]: b for b in facts["blocks"]}
+    incoming = defaultdict(list)
+    for ref, block in blocks.items():
+        for target in _edges(block):
+            incoming[target].append(ref)
+    entries = {r for r, b in blocks.items() if not incoming[r] or b.get("function")} | {facts["entry"]}
+    names = {n for b in blocks.values() for op in b["operations"] for n in [op["ref"], *op["outputs"]]}
+    for header, block in blocks.items():
+        for op in block["operations"]:
+            preds = op.get("metadata", {}).get("transfer_predecessors")
+            if (not preds or len(op["outputs"]) != 1 or len(preds) < 2
+                    or sorted(preds) != sorted(incoming[header])):
+                continue
+            value, = op["outputs"]
+            for pred, arg in zip(preds, op["inputs"]):
+                if arg.get("result") != value or pred == header:
+                    continue
+                # Reaching this exit must require passing through the header.
+                parents = _walk(pred, incoming, {header})
+                if entries & parents or not any(header in incoming[p] for p in parents):
+                    continue
+                previous = blocks[pred]
+                if previous["exit"]["kind"] == "outcome_dispatch":
+                    continue
+                name = _name(names, value + ".carried")
+                names.add(name)
+                previous["operations"].append(dict(ref=name, opcode="value", outputs=[name],
+                    source=previous["exit"]["source"] or op["source"],
+                    inputs=[{"result": value} for _ in incoming[pred]],
+                    metadata={"transfer_predecessors": list(incoming[pred])}))
+                arg["result"] = name
+
+
 def connect_loop_versions(facts, files):
     """Bind authored versions before local calls consume their return values."""
     connect_collection_updates(facts, files, declared=True)
