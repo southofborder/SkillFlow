@@ -150,6 +150,12 @@ def correction_view(payload, records, diagnostics=()):
                      and d["context"]["requirement_id"] == record["requirement_id"]
                      for group in ("components", "missing_facts") for r in d["context"][group]
                      if "instruction_id" in r["target"]}
+            for name in ("bindings", "reviewed"):
+                if isinstance(items := record.get(name), list):
+                    for item in items:
+                        match item:
+                            case {"target": {"instruction_id": str(instruction)}}:
+                                local.add(instruction)
             if not local:
                 return payload
             targets.update(local)

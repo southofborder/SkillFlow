@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from pydantic import ValidationError
 
 from skillflow.common.source.evidence import _json_object, json_pointer, resolve_pointer
-from skillflow.common.validation import schema_error, structural_error
+from skillflow.common.validation import diagnostic_materials, schema_error, structural_error
 from skillflow.processing.assembly.records import (
     TASK_CORRECTION_VERSION, VERSION, _fragment_object, _kind,
 )
@@ -64,7 +64,11 @@ class FragmentCorrectionStrategy:
 
     def build_prompt(self, base_prompt, candidate, diagnostics):
         from skillflow.common.llm.instructions import fit_correction
-        return fit_correction(self._prompt(base_prompt, candidate, diagnostics), self.files)
+        prompt = fit_correction(self._prompt(base_prompt, candidate, diagnostics), self.files)
+        if self.kind == "processing":
+            from skillflow.processing.generation.material import fit_processing_prompt
+            return fit_processing_prompt(prompt)
+        return prompt
 
     def _prompt(self, base_prompt, candidate, diagnostics):
         from skillflow.common.llm.structural_correction import correction_base_prompt, correction_prompt
@@ -161,7 +165,7 @@ class FragmentCorrectionStrategy:
         if not self.selected or any(not any(row["path"] == key or row["path"].startswith(key + "/") for key in records) for row in diagnostics):
             self.selected = {}
             return full_fragment()
-        context = {"records": self.selected, "diagnostics": diagnostics}
+        context = {"records": self.selected, "diagnostics": diagnostic_materials(diagnostics)["diagnostics"]}
         if self.kind == "task-correspondence" and (self.field_goals or self.observation_ports):
             grammar = (
                 'Reply only {"replacements":[{"record_id":"<exact supplied record_id>","value":<replacement>}]}. '

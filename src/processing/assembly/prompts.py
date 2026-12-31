@@ -73,7 +73,9 @@ def build_fragment_prompt(step, *, files, documents, cfg, global_requirements,
     if definitions and not invocation_view:
         _invocation_view(display_cfg, copies, definitions_only=step == "processing")
     if step == "processing":
-        from skillflow.processing.generation.material import COVERAGE_MARKER, render_processing_material
+        from skillflow.processing.generation.material import (
+            COVERAGE_MARKER, fit_processing_prompt, render_processing_material,
+        )
         texts = {key: value if isinstance(value, str) else compact_json(value)
                  for key, value in documents.items()}
         material = {"documents": texts, "cfg": display_cfg, "runtime_contract": runtime_contract}
@@ -193,7 +195,8 @@ def build_fragment_prompt(step, *, files, documents, cfg, global_requirements,
     if repair_context is not None:
         output += ("\nWrite each current IR, declaration and requirement record on its own physical line, "
                    "using the existing table and owner keys. Keep each shared_values definition on its own line.")
-    return _render(_ROLES[step], "\n\n".join(previous), global_requirements, packet, _pre_submit(output, step, self_check))
+    prompt = _render(_ROLES[step], "\n\n".join(previous), global_requirements, packet, _pre_submit(output, step, self_check))
+    return fit_processing_prompt(prompt) if step == "processing" else prompt
 
 
 def _fragment_format(step):

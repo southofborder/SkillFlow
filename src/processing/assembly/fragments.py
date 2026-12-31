@@ -17,7 +17,7 @@ from skillflow.processing.compiler.controls import (
 )
 from skillflow.processing.generation import response as flat
 from skillflow.processing.sensitivity.response import ScopedSensitivity
-from skillflow.task.bindings import bound_return_values
+from skillflow.task.bindings import bound_return_values, realization_coverage
 from skillflow.task.correspondence.inheritance import _definition_goals, _purpose_slots, output_sites
 
 
@@ -180,7 +180,12 @@ FRAGMENT_RULES = {
             "A full export and a summary can share one helper. Use the distinct actual argument sites "
             "for their different content goals and reviews, even if the write action is universal. "
             "output_sites lists representative definitions. Use the actual instruction_id for a specific call."),
-        "target_forms": 'CFG targets are {"instruction_id":"ir_id","path":[]} or {"instruction_id":"ir_id","side":"input","index":0}; a block target uses block_id and path, and graph uses path alone. Do not mix these forms. Action/constraint events must select a real instruction or atomic operation, not a block, prose constraint or its arbitrary field path.',
+        "target_forms": (
+            'Use CFG coordinates in bindings: {"instruction_id":"ir_id","path":[]} for the instruction '
+            'or {"instruction_id":"ir_id","side":"input","index":0} for its actual CFG port. '
+            "A block uses block_id and path, the graph uses path alone. Keep operation_path and slot "
+            "in operation demands or recipient reviews. An operation input index need not be a CFG port index. "
+            "Action/constraint events must select a real instruction or atomic operation, not a block or prose constraint."),
         "constraint_expression": "A constraint condition/success references one existing normalized Boolean expression from processing, not arbitrary IR text, an operation without expression, or prose. Do not invent an expression or implicit truth conversion. Element-scoped references remain in that exact existing member scope.",
         "constraint_selectors": "Constraint event lists are distinct and cannot contain both an instruction and its child operations. Instruction events use path=[]; operation events use slot=self. Receiver location IDs are distinct and exist. at_most supplies success exactly when unit=success; unit=attempt omits it. Element scope names its existing for_each and cannot refer to another member scope.",
         "demand_paths": "value, presence, cardinality, shape, truth and action preserve different properties. Cardinality does not require all member contents; whole acquisition does not imply whole necessity. Field/index prefixes and each select actual nested members (rows -> each -> keys); repeated each selects corresponding nested collection levels, never a literal '*' field. Preserve scope and recipient. Do not move a selector, add processing or widen to whole content to bypass an unsupported relation.",
@@ -552,6 +557,15 @@ def _validate_lowered(kind, raw, material, processing=None, *, validation_gaps=(
         except StructuralValidationError as error:
             projected_errors = _project_errors(error, origins, kind)
             diagnostics.extend(_reindex_diagnostics(projected_errors.diagnostics, record_origins))
+        # A malformed binding is still a submitted realization. Check ownership
+        # on the original IDs, not just the subset usable for reference checks.
+        submitted = value.get("realizations")
+        if isinstance(submitted, list) and len(submitted) != len(projected["realizations"]):
+            known = {r["id"] for r in material["task"]["requirements"]}
+            ids = [r["requirement_id"] for r in submitted
+                   if isinstance(r, dict) and isinstance(r.get("requirement_id"), str)]
+            diagnostics = [d for d in diagnostics if d["code"] != "realization_coverage"]
+            diagnostics.extend(realization_coverage(known, ids))
     else:
         from skillflow.processing.sensitivity.annotations import (
             _scope_definitions, validate_scope_sensitivity,

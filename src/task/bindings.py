@@ -170,6 +170,15 @@ class TaskRealization(_Strict):
         return self
 
 
+def realization_coverage(known, ids):
+    present = set(ids)
+    if len(ids) == len(present) and present == known:
+        return []
+    return structural_error("realization_coverage", "/realizations",
+        "Realizations must cover every Task requirement exactly once.",
+        missing=sorted(known - present), unexpected=sorted(present - known)).diagnostics
+
+
 def validate_realizations(values, *, task, cfg, source_files, goals, invalid_seed_requirements=()):
     rows, diagnostics = [], []
     for index, value in enumerate(values):
@@ -182,11 +191,7 @@ def validate_realizations(values, *, task, cfg, source_files, goals, invalid_see
         # The row grammar is prerequisite to coverage/seed checks.
         raise StructuralValidationError(diagnostics)
     known = {item.id for item in task.requirements}
-    ids = [row.requirement_id for row in rows]
-    if len(ids) != len(set(ids)) or set(ids) != known:
-        diagnostics.extend(structural_error("realization_coverage", "/realizations",
-            "Realizations must cover every Task requirement exactly once.",
-            missing=sorted(known - set(ids)), unexpected=sorted(set(ids) - known)).diagnostics)
+    diagnostics.extend(realization_coverage(known, [row.requirement_id for row in rows]))
     seeded = {goal.requirement_id for goal in goals}
     for index, row in enumerate(rows):
         prefix = f"/realizations/{index}"

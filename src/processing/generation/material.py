@@ -72,6 +72,46 @@ def _parts(prompt):
         return None
 
 
+def fit_processing_prompt(prompt):
+    """On oversized requests, refer to an identical producing port once by ID."""
+    from skillflow.common.llm.cli import ENVELOPE, MAX_INPUT_CHARS
+
+    if len(ENVELOPE) + len(prompt) <= MAX_INPUT_CHARS:
+        return prompt
+    parts = _parts(prompt)
+    if not parts:
+        return prompt
+    prefix, payload, suffix = parts
+    blocks = payload["cfg"].get("blocks")
+    if not isinstance(blocks, dict):
+        return prompt
+    rows = [ir for block in blocks.values() for ir in block["instructions"]]
+    results = {p["identifier"]: p for ir in rows for p in ir.get("outputs", ())
+               if isinstance(p, dict) and p.get("type") == "result"}
+    for ir in rows:
+        for index, port in enumerate(ir.get("inputs", ())):
+            if (isinstance(port, dict) and port.get("type") == "result"
+                    and results.get(port["identifier"]) == port):
+                ir["inputs"][index] = port["identifier"]
+        # Binding uses the IR ID and action ref. The internal compiler paths
+        # are unnecessary once the action and its source are both present.
+        meta = ir.get("metadata", {})
+        if meta.get("source_span") and meta.get("source_actions"):
+            meta.pop("source_instruction", None)
+            meta.pop("origin_ref", None)
+            for action in meta["source_actions"]:
+                if action.get("source") == meta["source_span"]:
+                    del action["source"]
+                if action.get("kind") == ir["opcode"]:
+                    del action["kind"]
+        if ir.get("constraints") == []:
+            del ir["constraints"]
+    guide = ("A string result operand names its producer's identical port. An action without source "
+             "inherits the instruction's source_span. An omitted action kind equals its opcode.\n")
+    compact = prefix + guide + INPUT_MARKER + compact_json(pack_processing_material(payload)) + suffix
+    return min(prompt, compact, key=len)
+
+
 def _correction_cfg(cfg, scope):
     """Keep each editable instruction's block and its immediate data and control neighbors."""
     targets = set(scope["coverage_slots"])
@@ -149,7 +189,9 @@ def compact_processing_correction(base_prompt, fallback, context, *, locations=N
         if cfg is not None:
             logical.update(cfg=cfg, read_only_locations=locations or {})
             if "repair_context" in payload:
-                prefix = prefix.partition("\n\nPREVIOUS WORK\n")[0] + "\n\nPREVIOUS WORK\n" + processing_display_instructions()
+                # Drop the previous repair request, keeping the current display instructions.
+                prefix = (prefix.partition("\n\nPREVIOUS WORK\n")[0] + "\n\nPREVIOUS WORK\n"
+                          + prefix[prefix.index("LOSSLESS PROCESSING INPUT\n"):])
             instructions = instructions.removesuffix("SCOPED_PROCESSING_CORRECTION_JSON\n")
             notice = ("\nOnly the slots in correction are editable. The complete fragment for this request is the "
                       "correction payload. Use the schema below as a reference for the replacement values. "
