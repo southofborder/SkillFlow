@@ -21,6 +21,24 @@ class ValueUse:
     member_index: int | None = None
 
 
+def selection_guards(operation):
+    """A value-only choice must cover each test and the remaining domain."""
+    if operation.op != "compute" or len(operation.inputs) != 1:
+        return ()
+    from skillflow.processing.units.values import AlternativesRef
+    from skillflow.processing.units.evidence import SourceEvidence
+
+    ref = operation.inputs[0]
+    if not isinstance(ref, AlternativesRef) or ref.guard is not None:
+        return ()
+    guards = [v.guard for v in ref.items if isinstance(v, AlternativesRef) and v.guard is not None]
+    if (guards and len(guards) == len(ref.items) == len(guards[0].tests) + 1
+            and all(g == guards[0].model_copy(update={"outcome": i}) for i, g in enumerate(guards))
+            and any(isinstance(e, SourceEvidence) for e in operation.evidences)):
+        return guards
+    return ()
+
+
 def value_uses(operation) -> list[ValueUse]:
     """Indexed slots only. Conditional members visit guard then value."""
     from skillflow.processing.units.operations import BuildOp

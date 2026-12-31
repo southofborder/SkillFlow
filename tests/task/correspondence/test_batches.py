@@ -42,6 +42,21 @@ def test_no_cross_issue_split_or_truncated_delivery():
     assert batches("unrecognized material", 1) == []
 
 
+def test_single_record_arrays_share_columns_without_merging_distinct_occurrences():
+    from skillflow.common.llm.prompt_format import compact_json
+    from skillflow.common.llm.sections import expand_fragment_material, pack_fragment_material
+
+    semantics = {f"step_{i}": {"evidences": [
+        {"file": f"part_{i}.md", "start_line": i + 1, "end_line": i + 2, "reason": f"Support {i}"}],
+        "output_bindings": [{"output_index": 0, "value": {"kind": "input", "index": i}}],
+        "segments": []} for i in range(100)}
+    logical = {"owner": "task-correspondence", "documents": {"processing": {"ir_semantics": semantics}}}
+    packed = pack_fragment_material(logical)
+    assert ["file", "start_line", "end_line", "reason"] in packed["display"]["record_columns"]
+    assert len(compact_json(packed)) < len(compact_json(logical))
+    assert compact_json(expand_fragment_material(packed)) == compact_json(logical)
+
+
 def test_correction_slices_retain_program_owned_slot_pointers():
     records = {f"/realizations/{i}": str(i) * 2000 for i in range(4)}
     base = prompt(correction={"records": records, "diagnostics": [{"path": "/realizations/2"}]})

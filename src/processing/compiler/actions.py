@@ -123,6 +123,11 @@ def _role_errors(record, instruction, processing, ref, role, paths, split_calls=
     construction = (role == "call" and instruction.get("metadata", {}).get("constructed_object")
                     and {locations.get(op.get("location"), {}).get("kind") for p in selected
                          if p[-2:-1] == ("ops",) and (op := _at(record, p))["op"] == "call"} == {"tool"})
+
+    def snapshot(value):
+        return (value.get("kind") == "input" and 0 <= value["index"] < len(instruction["inputs"])
+                and instruction["inputs"][value["index"]]["type"] == "context_key")
+
     def witness(path, phase="normal"):
         if path not in selected:
             return False
@@ -133,9 +138,9 @@ def _role_errors(record, instruction, processing, ref, role, paths, split_calls=
         if path[-1] in {"guard", "condition"}:
             return role == "branch"
         if context_acquisition and role == "receive" and path[0] == "output_bindings":
-            return _at(record, path)["value"].get("kind") == "input"
+            return snapshot(_at(record, path)["value"])
         if context_acquisition and role == "receive" and path[-1] == "yield":
-            return _at(record, path).get("kind") == "input"
+            return snapshot(_at(record, path))
         if len(path) < 2 or path[-2] != "ops":
             return False
         op = _at(record, path)
@@ -169,8 +174,17 @@ def _role_errors(record, instruction, processing, ref, role, paths, split_calls=
                 from skillflow.processing.compiler.entries import _read_index
                 if _read_index(op, instruction, locations) is not None:
                     return True
-                if kind == "select_part" and op["input"]["kind"] == "input":
-                    return True
+                # Entry operands already contain the acquired values. Follow
+                # actual field uses, not every slot supplied to the unit.
+                if kind == "select_part":
+                    return snapshot(op["input"])
+                if kind == "build":
+                    return any(snapshot(part.get("when") or part["value"]) for part in op["parts"])
+                if kind == "relate":
+                    return any(snapshot(op["inputs"][source["input_index"]])
+                               for field in op["fields"]
+                               for source in (field.get("copy_from"), *field.get("depends", []))
+                               if source and source["input_index"] < len(op["inputs"]))
             return kind in {"call", "receive"} and boundary in {"user", "tool", "remote"}
         return kind in {"call", "deliver"} and boundary in {"tool", "remote", "user", "model_context"}
 

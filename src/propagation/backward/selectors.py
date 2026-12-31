@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from skillflow.common.llm.recording import canonical_sha256
 from skillflow.processing.units.selectors import guard_operand
+from skillflow.processing.units.uses import selection_guards
 
 
 ROOT_RULES = {"typed_case_selector", "typed_control_operand", "declared_unavailable_selector", "outcome_dispatch_selector"}
@@ -94,6 +95,11 @@ def sources(engine):
                             [engine.node_at("ir_input", ir, slot=slot)], op["evidences"])
     for info in engine.ops.values():
         op = info["spec"]
+        for choice in selection_guards(info["typed"]):
+            ir = info["position"]["instruction_id"]
+            guard = choice.model_dump(mode="json")
+            ref = guard_operand(guard)
+            add(ir, ref, guard, engine.resolve(ref, ir, info["scope"]), op["evidences"])
         if op["op"] == "branch" and op.get("selector"):
             ir = info["position"]["instruction_id"]
             add(ir, op["input"], op["selector"], [engine.node_at("op_input", ir, info["key"], 0)], op["evidences"])

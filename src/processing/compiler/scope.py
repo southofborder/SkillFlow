@@ -70,23 +70,38 @@ def _scope_unit(segment, ports, names, unique):
     _rename_refs(ports, names)
 
 
-def _nested_choices(group, unique):
-    """Factor a branch-local value test into the existing sequence of guarded results.
+def _value_choice(choice, evidence):
+    """Select already available values in place, without a second observation."""
+    items = [{"kind": "alternatives", "guard": c["guard"], "items": [c["yield"]]}
+             for c in choice["cases"]]
+    ref = {"kind": "alternatives", "items": items}
+    sources = [{"reason": "Select a value in the current outcome.", **e} for e in evidence if "file" in e]
+    copy = {"op": "compute", "output": choice["output"], "inputs": [ref], "dependencies": ["derived"],
+            "expression": {"expression": {"op": "ref", "value": ref}, "evidences": sources}}
+    return {"mode": "local", "returns": [], "ops": [copy], "evidences": evidence}
 
-    Only the owning arm publishes the tested value. Other arms carry null through
-    an unused, effect-free choice. The original group still selects the result.
-    """
+
+def _nested_choices(group, unique):
+    """Keep pure choices in their arm. Gate extra operations by the outer test."""
     from skillflow.processing.units.selectors import guard_operand
     from skillflow.processing.units.literals import literal_choice
     from skillflow.processing.compiler.conditions import conditional_cases
 
     for arm in group.get("cases", ()):
         steps = arm.get("segments", [])
-        if not any(op.get("kind") == "cases" for s in steps for op in s.get("ops", ())):
+        choices = [op for s in steps for op in s.get("ops", ()) if op.get("kind") == "cases"]
+        if not choices:
+            continue
+        if not any(c.get("segments") for choice in choices for c in choice["cases"]):
+            # Keep the selection next to its producers. Pulling a read out
+            # of this outcome would also run it on paths that never use it.
+            arm["segments"] = [
+                _value_choice(part, step["evidences"]) if part.get("kind") == "cases" else part
+                for step in steps for part in _split_choices(step)]
             continue
         guard = arm.get("guard")
         if not guard:
-            raise ValueError("A condition inside an unguarded outcome needs a separate source choice")
+            raise ValueError("Keep conditional operations in their CFG arms. Select only available values here.")
 
         def gated(value, body=()):
             empty = {"kind": "literal", "value": None}

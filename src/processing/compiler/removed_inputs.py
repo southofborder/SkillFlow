@@ -196,7 +196,8 @@ def rewrite_wire(wire, cfg, removals, *, defaults=None):
                     return {"kind": "literal", "value": deepcopy(operand["literal_value"])}
                 return {"kind": "input", "index": retained(ir, index)}
             if key in {"guard", "selector"} and "input_index" in value:
-                value["input_index"] = retained(ir, value["input_index"])
+                # A computed input and its expression can share this reference.
+                value = {**value, "input_index": retained(ir, value["input_index"])}
             if value.get("side") == "input":
                 if (ir, value["index"]) in formal_defaults:
                     value["side"] = "output"

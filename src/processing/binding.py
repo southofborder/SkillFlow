@@ -116,9 +116,10 @@ def _bind_locations(locations, instructions, rules, ids):
             if ref["side"] == "output":
                 result = instructions[key]["outputs"][ref["index"]]["identifier"]
                 extra.extend(uses[name, result])
-                if key not in ids and uses[name, result]:
-                    continue  # A private formal exists only at the bound call sites.
-            refs.append({**ref, "instruction_id": ids[key]})
+            # A definition without a call has no execution port. Other users
+            # of the same address still bind to their own occurrences.
+            if key in ids:
+                refs.append({**ref, "instruction_id": ids[key]})
         for actual in extra:
             if actual not in refs:
                 refs.append(actual)
@@ -166,8 +167,9 @@ def bind_rules(value, before, after, files, gaps=(), *, rejected_owners=None):
     # A citation may refer to a different instruction, including an automatic terminator.
     bind_evidence(result, ids)
     # Property slots are rederived at the destination's actual addresses.
-    # Discard a template declaration only if all its users were replaced.
+    # A location disappears only with its last user.
     replaced = {k for k, dest in ids.items() if dest in auto and new[dest]["opcode"] in {"read", "write"}}
+    replaced.update(originals.keys() - bindings.keys())
     obsolete = set()
     if replaced:
         from skillflow.processing.assembly.revision import _operations
@@ -186,6 +188,8 @@ def bind_rules(value, before, after, files, gaps=(), *, rejected_owners=None):
     for expr in result.get("expressions", ()):
         target = expr["target"]
         if "instruction_id" in target:
+            if target["instruction_id"] not in ids:
+                continue
             target["instruction_id"] = ids[target["instruction_id"]]
             # An earlier submission can contain the same whole-result formula
             # now derived from syntax. Retain a conflicting formula for validation.

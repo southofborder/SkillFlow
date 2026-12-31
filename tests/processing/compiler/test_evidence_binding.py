@@ -12,6 +12,49 @@ from skillflow.processing.compiler.controls import program_processing_controls
 from skillflow.processing.units.evidence import bind_evidence
 
 
+@pytest.mark.parametrize("shared", [True, False])
+@pytest.mark.parametrize("called", [True, False])
+def test_address_keeps_only_instantiated_reads_even_on_the_same_source_line(called, shared):
+    name = "skill/demo.md"
+    text = "Choose a folder.\nLook up notes in that folder.\nReturn the result."
+    rows = [dict(label="main", source=[name, 1]),
+            dict(ref="folder", inputs=[dict(literal="here")], outputs=["folder"], source=[name, 1]),
+            dict(ref="outer", inputs=["folder"], outputs=["base"], source=[name, 2])]
+    if called:
+        rows.append(dict(ref="extra", local_entry="lookup", inputs=["folder"], outputs=["more"], source=[name, 2]))
+    rows += [{"return": ["more" if called else "base"], "source": [name, 3]},
+             dict(label="lookup", function=dict(public=False, params=["q"]), source=[name, 1]),
+             dict(ref="inner", inputs=["q"], outputs=["out"], source=[name, 2]),
+             {"return": ["out"], "source": [name, 3]}]
+    graph = assemble_graph_facts(dict(entry="main", instructions=rows), files={name: text},
+                                 require_local_definitions=True, defer_calls=True)
+    before = graph.cfg
+    material = dict(cfg=before, source=dict(files=[dict(path="demo.md", content=text)]),
+                    require_processing_records=True)
+    rules, locations = {}, {}
+    instructions = cfg_instructions(before)
+    authored = instructions.keys() - program_processing_controls(before, {name: text}).keys() - deferred_ports(before)
+    for ir in sorted(authored):
+        origin = instructions[ir]["metadata"]["origin_ref"]
+        if origin.endswith("/folder"):
+            rules[ir] = dict(mode="local", outputs=["f"], relations=[dict(output="f", copy_from={"input_index": 0})])
+            continue
+        key = "private" if not shared and origin.endswith("/inner") else "notes"
+        address = locations.setdefault(key, dict(kind="storage", name=key, operand_refs=[],
+            evidences=[dict(file=name, start_line=2, end_line=2, reason="The folder supplies the notes.")]))
+        address["operand_refs"].append(dict(instruction_id=ir, side="input", index=0))
+        rules[ir] = dict(inputs=[0, dict(source=key, name="content")], outputs=["content"])
+    raw = dict(ir_semantics=rules, locations=locations)
+    selected = validate_fragment("processing", raw, material, validation_gaps=definition_scope(before))
+    after, bound, gaps = execution_processing(before, graph.facts, selected, material["source"])
+    assert not gaps
+    actual = cfg_instructions(after)
+    assert set(bound["locations"]) == ({"notes", "private"} if called and not shared else {"notes"})
+    refs = [r for loc in bound["locations"].values() for r in loc["operand_refs"]]
+    assert [actual[r["instruction_id"]]["metadata"]["origin_ref"].rsplit("/", 1)[1] for r in refs] == (
+        ["outer", "inner"] if called else ["outer"])
+
+
 def test_a_prohibition_follows_a_unique_acquisition_not_a_sibling_or_an_ambiguous_name():
     from skillflow.processing.generation.response import _constraint_value
     ref = dict(kind="local", name="content")

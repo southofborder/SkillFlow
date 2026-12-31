@@ -160,9 +160,9 @@ in each arm. Omit means no object key.
 {"output":"tag","if":{"input_index":1,"test":"string"},"then":1,"else":{"kind":"undefined"}}
 {"output":"item","path":["size"],"if":{"input_index":0,"test":"truthy"},"then":0,"else":{"kind":"omit"}}
 {"output":"enabled","if":{"input_index":0,"test":"missing"},"then":{"kind":"literal","value":true},"else":0}
-Chain another if/then/else in else for ordered tests of the same input and path. First match wins.
-Keep choices outside protected outcomes. To test an earlier computed result, name it in the next unit's
-inputs. Preserve missing keys, default initializers, member presence, array counts and failed actions.
+Chain if/then/else in else for ordered tests. First match wins. Within an outcome select among
+values already available there. To test a computed value, name it in the next unit's inputs.
+Preserve missing keys, default initializers, member presence, array counts and failed actions.
 Keep an inner choice even when its result is transformed. For format(x || defaultValue), first choose
 the value, then derive the formatted field from that value. Keep the literal components of a derived path.
 Test the value the source actually tests. For parts.join('|') || 'untitled', even [""] produces empty
@@ -172,8 +172,8 @@ Use cardinality alone only for an actual count. Preserve explicit comparisons wi
 literal tested, including when the selected result is a Boolean.
 In JavaScript, missing tests undefined (including absent members), truthy tests || defaults. Keep a
 nullish short circuit distinct from an ordinary nested read that can throw.
-Use guarded cases for existing multi-step alternatives. For different operands,
-short-circuit work or conditional effects, keep the source CFG branches. Acquire a fallback clock only
+Use an executable guard for a known condition that selects a path. Prose alone does not bind it.
+Keep short-circuit reads, calls and conditional effects on their own paths. Acquire a fallback clock only
 on its fallback path. Preserve an exception that stops a later call or write, including serialization.
 For label(row) choosing an alias when present, keep the presence test and
 select alias or name on its own path. A conditional output key needs its presence condition and value.

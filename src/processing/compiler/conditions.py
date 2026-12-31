@@ -128,6 +128,18 @@ def normalize_choices(ir, segments, arrays, evidence):
     js = (meta.get("source_span") or {}).get("file", "").endswith(_EXTENSIONS)
     members = {m[1] for m in destructured_members(meta.get("script_content", "").strip()) if m and not m[2]} if js else set()
 
+    def normalize_guard(guard, aliases):
+        from skillflow.processing.units.selectors import guard_operand
+        ref, path = _subject(guard_operand(guard), guard.get("path", []), aliases)
+        if ref["kind"] == "input":
+            guard.pop("operand", None)
+            guard["input_index"] = ref["index"]
+        else:
+            guard["operand"] = ref
+        guard["path"] = path
+        if js and _array_size(ir, ref, path, arrays):
+            guard.update(path=path[:-1], property="cardinality")
+
     def walk(steps, aliases):
         for step in steps:
             for op in step.get("ops", []):
@@ -147,19 +159,15 @@ def normalize_choices(ir, segments, arrays, evidence):
                         aliases[op["output"]] = ref, path
                 elif op["op"] == "relate" and (source := copied_source(op)):
                     aliases[op["output"]] = _subject(*source, aliases)
+                elif op["op"] == "compute":
+                    for arg in op["inputs"]:
+                        if arg["kind"] == "alternatives":
+                            for item in arg["items"]:
+                                if item.get("guard"):
+                                    normalize_guard(item["guard"], aliases)
             for case in step.get("cases", []):
-                guard = case.get("guard")
-                if guard:
-                    ref = guard.get("operand") or {"kind": "input", "index": guard["input_index"]}
-                    ref, path = _subject(ref, guard.get("path", []), aliases)
-                    if ref["kind"] == "input":
-                        guard.pop("operand", None)
-                        guard["input_index"] = ref["index"]
-                    else:
-                        guard["operand"] = ref
-                    guard["path"] = path
-                    if js and _array_size(ir, ref, path, arrays):
-                        guard.update(path=path[:-1], property="cardinality")
+                if case.get("guard"):
+                    normalize_guard(case["guard"], aliases)
                 walk(case.get("segments", []), aliases.copy())
             if "body" in step:
                 # A whole copy preserves the actual members, including an empty list.

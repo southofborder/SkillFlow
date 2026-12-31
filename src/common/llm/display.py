@@ -135,12 +135,12 @@ def _shared_values(payload: Any) -> tuple[Any, dict[str, Any]]:
 
 
 def _table_display(payload):
-    """Apply the existing exact column grammar to any repeated record array."""
+    """A column layout can repeat across arrays, including one-row arrays."""
     columns, shapes = [], {}
 
     def encode(value):
         if isinstance(value, list):
-            if len(value) > 1 and all(isinstance(row, dict) for row in value):
+            if value and all(isinstance(row, dict) for row in value):
                 rows = []
                 for record in value:
                     shape = tuple(record)

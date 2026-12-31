@@ -173,7 +173,14 @@ def _choice_ops(name, fields, ir, unique, resolve, ordinary, ops, *, base=None):
         while isinstance(fallback, dict) and "if" in fallback:
             test = fallback["if"]
             if (test["input_index"], test["path"]) != (condition["input_index"], condition["path"]):
-                raise ValueError("Use successive CFG tests for different input fields")
+                # A fallback can select among values already present. Never
+                # pull a field access or an effect out of a short-circuit arm.
+                start = len(ops)
+                nested = choose(unique(), {**fallback, "path": []})
+                if any(c.get("segments") for op in ops[start:] for c in op.get("cases", ())):
+                    raise ValueError("Use successive CFG tests for short-circuit operations")
+                fallback = nested["value"]
+                break
             guard["tests"].extend(selector(test, ir)["tests"])
             values.append(fallback["then"])
             fallback = fallback["else"]

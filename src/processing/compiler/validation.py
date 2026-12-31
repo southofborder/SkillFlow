@@ -18,6 +18,7 @@ from skillflow.processing.units.operations import (
     iter_scoped_events,
 )
 from skillflow.processing.units.values import AlternativesRef, InputRef, LiteralRef, LocalRef, ValueRef
+from skillflow.processing.units.uses import selection_guards
 
 
 def _validate_ref(ref: ValueRef, instruction: dict, definitions: dict[str, int], position: int, *, uncertain: bool, inside_alternatives: bool = False) -> None:
@@ -193,7 +194,10 @@ def validate_specs(cfg: dict[str, Any], annotation: Any) -> None:
             if spec.order != "fixed" and any(event.case is not None for _, _, event in iter_scoped_events(spec)):
                 raise structural_error("case_order", "/order", "bounded call cases require fixed summary order")
             case_groups, label_ids, group_scopes = {}, {}, {}
+            returning_guards = set()
             for e, b, event in iter_scoped_events(spec):
+                for operation in event.atomic_ops:
+                    returning_guards.update(guard.model_dump_json() for guard in selection_guards(operation))
                 if event.case is None:
                     continue
                 label = event.case
@@ -208,13 +212,13 @@ def validate_specs(cfg: dict[str, Any], annotation: Any) -> None:
             protected = {binding.group for binding in spec.outcome_bindings}
             if any("return" not in dispositions for group, dispositions in case_groups.items() if group not in protected):
                 raise structural_error("case_result", "/events", "bounded call cases require at least one return candidate")
-            returning_guards = {label.guard.model_dump_json() for label in label_ids.values()
-                                if label.guard is not None and label.disposition == "return"}
+            returning_guards.update(label.guard.model_dump_json() for label in label_ids.values()
+                                    if label.guard is not None and label.disposition == "return")
             for path, ref in _located_refs(spec):
                 for subpath, guard in _guarded_choices(ref, path):
                     if guard.model_dump_json() not in returning_guards:
                         raise structural_error("selector_evidence", subpath,
-                            "A guarded yield must match a returning case with its source-backed input selector.")
+                            "A guarded value needs a source-backed returning case or complete value selection.")
             for _, _, event in iter_scoped_events(spec):
                 if not set(event.requires_completion) <= set(case_groups):
                     raise structural_error("case_completion", "/events", "normal completion references an undefined case group")
