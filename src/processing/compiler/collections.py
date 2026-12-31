@@ -31,8 +31,8 @@ def ordered_traversals(cfg, files=None, records=None):
     templates = template_instances(cfg) if records else {}
 
     def supplied_member(op):
-        # An explicit current-member transfer proves a traversal independently
-        # of whether the document is written in a programming language.
+        # Only an unconditional member is evidence for a typed traversal.
+        # A protected read may instead fail on a non-collection operand.
         row = (records or {}).get(templates.get(op["id"], op["id"]), {})
         return any(a.get("op") == "member" and a.get("input") == _input()
                    for s in row.get("segments", []) for a in s.get("ops", []))
@@ -54,8 +54,9 @@ def ordered_traversals(cfg, files=None, records=None):
         yes, no = outgoing[key]
         members = [op for op in blocks[yes]["instructions"]
                    if op["opcode"] == "value" and op["metadata"].get("origin_ref")
-                   and len(op["inputs"]) == len(op["outputs"]) == 1
-                   and (traversal(op) or (op["inputs"] == end["inputs"] and supplied_member(op)))]
+                   and len(op["inputs"]) == 1
+                   and ((len(op["outputs"]) == 1 and traversal(op))
+                        or (op["inputs"] == end["inputs"] and supplied_member(op)))]
         if len(members) != 1:
             continue
         item, = members
@@ -73,8 +74,8 @@ def ordered_traversals(cfg, files=None, records=None):
             result[alias["id"]] = _row(alias, [], [_input()])
         result[end["id"]] = _row(end, [{"op": "branch", "input": _input(), "predicate": "has_member",
                                         "true_target": yes, "false_target": no}], [])
-        if not traversal(item):
-            continue  # Keep the submitted member and its bindings unchanged.
+        if supplied_member(item):
+            continue  # Keep its member, projections and error routes intact.
         result[item["id"]] = _row(item, [{"op": "member", "input": _input(), "output": "selected"}],
                                  [{"kind": "local", "name": "selected"}])
     return result

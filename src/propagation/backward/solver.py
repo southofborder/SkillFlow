@@ -26,6 +26,7 @@ from skillflow.processing.contracts.limitations import processing_impacts
 from skillflow.propagation.backward.contracts import field_limit
 from skillflow.processing.units.expressions import expression_path_steps, expression_slots
 from skillflow.propagation.facts.index import _Index, _id, payload_alternatives
+from skillflow.propagation.facts.ranges import cut
 from skillflow.propagation.backward import selectors as selector_demands
 
 EXACT_INFORMATION_BOUND_RULES = selector_demands.EXACT_COPIES | {
@@ -708,6 +709,7 @@ class DemandEngine:
         key = _id("demand_", [node, n, req, seed, conservative, information_bound])
         if self._collect_controls is not None:
             self._collect_controls.add(key)
+            parent = None  # Link these proof edges once all real uses are known.
         if key in self.derivations:
             row = self.derivations[key]
             _add_sorted(row["rules"], rule)
@@ -822,18 +824,32 @@ class DemandEngine:
         unestablished = demand["conservative"] and demand["seed_goal_id"] in self.unavailable_actions
         target_block = self.index.ir_block[ir]
         seed = demand["seed_goal_id"]
-        group = target_block, req, seed if seed in self.unavailable_actions else None, unestablished
-        if group in self._control_demands:
-            for child in self._control_demands[group]:
-                if parent != child:
-                    _add_sorted(self.derivations[child]["parents"], parent)
-            return
-        self._collect_controls = set()
-        try:
-            self._emit_controls(target_block, req, parent, unestablished)
-            self._control_demands[group] = tuple(self._collect_controls)
-        finally:
-            self._collect_controls = None
+        # Equal reflexive closures mean mutual reachability. Exactly the
+        # same recorded exits can reach any use in this component.
+        group = self.index.reachable[target_block], req, seed if seed in self.unavailable_actions else None, unestablished
+        if group not in self._control_demands:
+            self._collect_controls = set()
+            try:
+                self._emit_controls(target_block, req, parent, unestablished)
+                self._control_demands[group] = self._collect_controls, set()
+            finally:
+                self._collect_controls = None
+        self._control_demands[group][1].add(parent)
+
+    def _link_controls(self):
+        """Factor only edges with an actual two-hop path in this decision.
+
+        Every use requires every control. If one control is itself a use,
+        all uses reach it, and it reaches all controls. Choose after solving
+        so the proof is independent of the worklist order.
+        """
+        for controls, uses in self._control_demands.values():
+            via = min(controls & uses, default=None)
+            for child in controls:
+                parents = uses if via is None or child == via else {via}
+                row = self.derivations[child]
+                row["parents"] = sorted((parents | set(row["parents"])) - {child})
+        self._control_demands.clear()
 
     def _emit_controls(self, target_block, req, parent, unestablished):
         for control, expressions, branches in self._control_sources.get(target_block, ()):
@@ -1561,28 +1577,28 @@ class DemandEngine:
             else:
                 self.input(op_key, 0, _prepend_need(n, op["path"]), req, "selected_path", key, conservative)
         elif operation == "exclude_parts":
-            n = _expanded_need(n)
-            if any(_covers_prefix(p, n["path"]) for p in op["paths"]):
+            remaining = cut(_expanded_need(n), op["paths"])
+            if remaining is None:
                 self.diagnostic("excluded_requirement", "A required path has been explicitly removed.", ir, req, op_key)
             else:
-                self.input(op_key, 0, {**n, "excluded_paths": n["excluded_paths"] + op["paths"]}, req, "remaining_content", key, conservative)
+                self.input(op_key, 0, remaining, req, "remaining_content", key, conservative)
         elif operation == "update_fields":
             n = _expanded_need(n)
-            handled = False
             for slot, update in enumerate(op["updates"], 1):
                 path = update["path"]
                 if any(_covers_prefix(p, path) for p in n["excluded_paths"]):
                     continue
                 if _may_prefix(path, n["path"]):
-                    handled = handled or _covers_prefix(path, n["path"])
                     if n["property"] != "presence" or len(n["path"]) > len(path):
                         self.input(op_key, slot, {**n, "path": n["path"][len(path):],
                                                  "excluded_paths": _below(n["excluded_paths"], path)}, req, "updated_value", key, conservative)
                 elif _may_prefix(n["path"], path) and n["property"] == "value":
                     self.input(op_key, slot, need(excluded=_below(n["excluded_paths"], path)), req, "updated_descendant", key, conservative)
-            if not handled:
-                self.input(op_key, 0, {**n, "excluded_paths": n["excluded_paths"] + [x["path"] for x in op["updates"]]}, req,
-                           "unchanged_content", key, conservative)
+            # An overwritten path is absent from the base even after many
+            # loop turns. Subtract ranges, never append the history of writes.
+            remaining = cut(n, [x["path"] for x in op["updates"]])
+            if remaining is not None:
+                self.input(op_key, 0, remaining, req, "unchanged_content", key, conservative)
         elif operation == "build":
             self._build(info, n, req, key, conservative)
         elif operation == "filter_items":
@@ -1756,7 +1772,7 @@ class DemandEngine:
             identity = gap_id(gap)
             self.diagnostic("processing_gap", identity + ": " + gap["reason"], gap["instruction_id"],
                             affected=impacts[identity])
-        self._control_demands.clear()
+        self._link_controls()
         from skillflow.propagation.backward.assessments import (
             build_input_assessments, derivation_problem_refs,
         )

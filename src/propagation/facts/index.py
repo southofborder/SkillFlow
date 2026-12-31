@@ -139,7 +139,7 @@ class _Index:
             self.predecessors[target].add(source)
         self.reachable = {}
         for block in self.cfg["blocks"]:
-            self.reachable[block] = self._closure({block}, self.successors)
+            self.reachable[block] = frozenset(self._closure({block}, self.successors))
         for block_id, block in self.cfg["blocks"].items():
             for offset, ir in enumerate(block["instructions"]):
                 ir_id = ir["id"]

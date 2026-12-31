@@ -268,6 +268,14 @@ class DataRegistry:
     def key_version(self, key):
         return self._computation.version(key)
 
+    def reuse_reads(self, observed):
+        """A reused transfer still depends on every descriptor it read."""
+        if any(self.key_version(key) != version for key, version in observed.items()):
+            return False
+        for key in observed:
+            self._computation.read(key)
+        return True
+
     def take_changes(self):
         if self._computation.journals:
             raise RuntimeError("cannot consume changes inside a registry transaction")

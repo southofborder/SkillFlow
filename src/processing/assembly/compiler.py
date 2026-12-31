@@ -88,6 +88,19 @@ def compile_response(raw, material):
     if normalized.get("input_contracts"):
         mapping["input_contracts"] = [{"contract_id": row["id"], "raw_pointer": row["raw_pointer"]}
                                       for row in normalized["input_contracts"]]
+    compile_transfers(raw, parsed.ir_semantics, material, compiled, mapping)
+    with _generated_artifact("sink boundaries and final compiled response"):
+        bind_operation_expressions(compiled["expressions"], mapping["events"])
+        compiled["sink_boundaries"] = [boundary.model_dump(mode="json") for boundary in
+            derive_sink_boundaries(compiled["locations"], compiled["ir_semantics"])]
+        compiled = validate_compiled_response(compiled, material)
+    mapping["raw_sha256"] = canonical_sha256(raw)
+    mapping["compiled_sha256"] = canonical_sha256(compiled)
+    return raw, compiled, mapping
+
+
+def compile_transfers(raw, semantics, material, compiled, mapping):
+    """Lower checked processing rules independently of the Task and demand binding."""
     mechanism = {"rule_id": "EM10",
                  "reason": "The program compiles observations from declared processing modes and actual symbolic references; this does not prove the mode classification or that execution occurred."}
     boundary_evidence = {"rule_id": "EM12",
@@ -121,7 +134,7 @@ def compile_response(raw, material):
     from skillflow.processing.contracts.joint import joint_source_files
     instructions = {ir["id"]: ir for block in material["cfg"]["blocks"].values() for ir in block["instructions"]}
     scalars = scalar_members(instructions, joint_source_files(material))
-    for ir_id, spec in parsed.ir_semantics.items():
+    for ir_id, spec in semantics.items():
         original = raw["ir_semantics"][ir_id]
         output_events = []
         known = {}
@@ -323,11 +336,3 @@ def compile_response(raw, material):
             result_spec["empty_effect_evidences"] = deepcopy(original["empty_effect_evidences"])
         with _generated_artifact(f"IR semantics for {ir_id}"):
             compiled["ir_semantics"][ir_id] = IRSemantics.model_validate(result_spec).model_dump(mode="json")
-    with _generated_artifact("sink boundaries and final compiled response"):
-        bind_operation_expressions(compiled["expressions"], mapping["events"])
-        compiled["sink_boundaries"] = [boundary.model_dump(mode="json") for boundary in
-            derive_sink_boundaries(compiled["locations"], compiled["ir_semantics"])]
-        compiled = validate_compiled_response(compiled, material)
-    mapping["raw_sha256"] = canonical_sha256(raw)
-    mapping["compiled_sha256"] = canonical_sha256(compiled)
-    return raw, compiled, mapping

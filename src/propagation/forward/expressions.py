@@ -5,11 +5,12 @@ from dataclasses import dataclass
 from operator import ge, gt, le, lt
 
 from skillflow.processing.units.expressions import expression_slots
+from skillflow.processing.units.literals import _MISSING, _select_literal as select_literal
 from skillflow.propagation.data import KnownPartsContent, LiteralContent, OpaqueContent, SelectionContent
 from skillflow.propagation.data.summary import AtLeast, _select, collection_length
 
 
-_UNKNOWN, _MISSING, _INVALID, _PRESENT = object(), object(), object(), object()
+_UNKNOWN, _INVALID, _PRESENT = object(), object(), object()
 _ORDERED = {"lt": lt, "le": le, "gt": gt, "ge": ge}
 
 
@@ -26,14 +27,7 @@ class _Shape:
 
 
 def _select_literal(value, path):
-    for step in path:
-        if type(value) is not (dict if type(step) is str else list):
-            return _INVALID
-        try:
-            value = value[step]
-        except (KeyError, IndexError):
-            return _MISSING
-    return value
+    return select_literal(value, path, invalid=_INVALID)
 
 
 def _part_shape(paths):
@@ -131,7 +125,13 @@ def compute_with_guard(expression, registry, operands, selected):
                 return _Projection(arg.identity, arg.path + path)
             return _select_literal(arg, path) if _concrete(arg) else arg
         if op == "present":
-            arg = value(expr["arg"])
+            arg = evaluate(expr["arg"])
+            if isinstance(arg, _Projection):
+                if arg.path:
+                    from skillflow.propagation.forward.selectors import field_presence
+                    found = field_presence(registry, arg.identity, list(arg.path))
+                    return _UNKNOWN if found is None else found
+                arg = _inspect(registry, arg.identity, arg.path)
             return False if arg is _MISSING else _UNKNOWN if arg is _UNKNOWN or arg is _INVALID else True
         if op == "count":
             arg = evaluate(expr["arg"])

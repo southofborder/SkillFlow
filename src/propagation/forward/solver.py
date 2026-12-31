@@ -5,6 +5,7 @@ from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from heapq import heappop, heappush
 from itertools import count
+from weakref import WeakValueDictionary
 import json
 
 from skillflow.propagation.data import DataRegistry
@@ -12,22 +13,25 @@ from skillflow.cfg.ir.cfg import ControlFlowGraph
 from skillflow.cfg.ir.entries import entry_roots, initial_state_sources
 from skillflow.common.llm.recording import canonical_sha256
 from skillflow.common.source.evidence import canonical_graph_sha256
+from skillflow.propagation.data.summary import content_description
 from skillflow.propagation.forward.selectors import compatible_bindings
+from skillflow.propagation.forward.transfers import Transfers
 from skillflow.processing.contracts.profiles import AnnotationPayload
 from skillflow.processing.contracts.profiles import SCHEMA_VERSION as PROFILE_VERSION
 from skillflow.propagation.forward.interpreter import PendingValue
 from skillflow.propagation.forward.interpreter import PropagationLimitError
 from skillflow.propagation.forward.interpreter import TransferInterpreter
 from skillflow.propagation.forward.interpreter import forward_identity
-from skillflow.propagation.forward.interpreter import join_states
+from skillflow.propagation.forward.interpreter import join_versions
 from skillflow.propagation.forward.interpreter import mapping
 from skillflow.propagation.forward.interpreter import plain
 from skillflow.propagation.forward.interpreter import static_key
-from skillflow.propagation.facts.models import FlowState, FlowLocation
+from skillflow.propagation.facts.models import FlowState, FlowLocation, StateBinding
 from skillflow.propagation.facts.models import IRFlowRecord, ForEachRecord, OutcomeRouteRecord
 from skillflow.propagation.facts.records import PropagationRecords
 from skillflow.processing.compiler.validation import validate_specs
 from skillflow.processing.units.operations import state_write_target
+from skillflow.processing.units.selectors import is_truth_test
 from skillflow.processing.compiler.order import value_refs
 from skillflow.processing.units.operations import iter_scoped_events
 from skillflow.processing.compiler.order import precedence_closure
@@ -50,14 +54,56 @@ class PropagationResult:
     initial_state: dict = field(default_factory=dict)
 
 
-def _join_ir_records(variants):
-    """Join boundary facts while retaining complete paired operation alternatives."""
-    if len(variants) == 1:
-        return variants[0]
+class _Snapshots:
+    """Share immutable bindings while their records are live in this solve."""
+
+    def __init__(self):
+        self.bindings = {}
+        self.states = WeakValueDictionary()
+
+    def cell(self, pair):
+        cell = self.bindings.get(pair)
+        if cell is None:
+            loc, ids = pair
+            cell = ((loc.kind, loc.name, tuple(sorted(ids))), StateBinding(location=loc, data_ids=ids))
+            self.bindings[pair] = cell
+        return cell
+
+    def atoms(self, row):
+        return tuple(self.cell(pair)[1] for pair in row.items() if pair[1])
+
+    def key(self, row, skip=()):
+        return (tuple(sorted(self.cell(p)[0] for p in row.items() if p[1] and p[0] not in skip)), *row_failure_key(row))
+
+    def __call__(self, row):
+        key = self.key(row)[0]
+        snapshot = self.states.get(key)
+        if snapshot is None:
+            items = self.atoms(row)
+            # Each pair was validated above. Revalidating the immutable
+            # sequence here would duplicate every location and binding.
+            snapshot = FlowState.model_construct(bindings=items).index_bindings()
+            self.states[key] = snapshot
+        return snapshot
+
+
+def _join_ir_records(paths):
+    """Join location sets only at publication. Keep operation alternatives paired."""
+    variants, entries, exits = zip(*paths)
+
+    def join(states):
+        # A shared binding can occur on thousands of paths.
+        unique = {id(b): b for row in states for b in row}
+        return FlowState.from_mapping(join_versions((b.location, b.data_ids) for b in unique.values()))
+
     first = variants[0]
+    if len(paths) == 1:
+        return first.model_copy(update={"entry_state": join(entries), "exit_state": join(exits)})
     events = []
     for index, event in enumerate(first.events):
-        items = [record.events[index] for record in variants]
+        # Reused transfers share the event, not the entry/exit states or
+        # control routes. Join each event once, retaining every state below.
+        items = {id(record.events[index]): record.events[index] for record in variants}.values()
         if isinstance(event, ForEachRecord):
             instances = {canonical_sha256(instance.model_dump(mode="json")): instance
                          for item in items for instance in item.instances}
@@ -71,8 +117,7 @@ def _join_ir_records(variants):
     traces = {canonical_sha256(plain(row)): row for record in variants for row in record.outcomes}
     routes = {(row.group, row.case_id, row.target): row for record in variants for row in record.outcome_routes}
     return IRFlowRecord(order=first.order, precedence=first.precedence,
-        entry_state=FlowState.from_mapping(join_states(mapping(record.entry_state) for record in variants)),
-        exit_state=FlowState.from_mapping(join_states(mapping(record.exit_state) for record in variants)), events=events,
+        entry_state=join(entries), exit_state=join(exits), events=events,
         outcomes=[traces[key] for key in sorted(traces)], outcome_routes=[routes[key] for key in sorted(routes)])
 
 
@@ -111,7 +156,7 @@ def _comparison_route(raw, alternative, target, registry, comparisons):
         return None, None
     truth = target == raw["true_target"]
     selector = raw.get("selector")
-    if selector and not selector["path"] and selector["tests"] == [{"kind": "js_truthy"}]:
+    if selector and not selector["path"] and is_truth_test(selector["tests"]):
         truth = truth == (selector["outcome"] == 0)
     elif raw["predicate"] != "truthy":
         return None, None
@@ -155,6 +200,8 @@ def _guarded_outgoing(state, successors, decisions, registry, max_variants, comp
                     # context is preserved by a read/use alias, not a filter.
                     compatible = (values if location.kind != "result" else frozenset(
                         identity for identity in values if compatible_bindings(alternative.bindings, registry.bindings(identity))))
+                    if compatible == values:
+                        compatible = values
                     if location == condition_location:
                         roots = set()
                         pending = list(alternative.inputs[0])
@@ -163,7 +210,7 @@ def _guarded_outgoing(state, successors, decisions, registry, max_variants, comp
                             if identity in roots:
                                 continue
                             roots.add(identity)
-                            content = plain(registry.get(identity).content)
+                            content = content_description(registry, identity)
                             options = ([item["content"] for item in content["variants"]]
                                        if content["form"] == "loop_summary" else [content])
                             pending.extend(item["base"] for item in options
@@ -230,6 +277,27 @@ def _scc(nodes, adjacency):
             stack.extend(reverse.get(node, ()))
         result.append(component)
     return result
+
+
+def _loop_order(components, successors, regions):
+    """Schedule a loop body (including inner loops) before its next turn.
+
+    Use the existing natural header when there is one. Multiple-entry
+    components remain ordinary worklists. No edge or exit is removed.
+    """
+    todo = list(reversed(components))
+    rank = {}
+    while todo:
+        group = todo.pop()
+        head = next((b for b in group if group <= regions.get(b, set())), None) if len(group) > 1 else None
+        if head is None:
+            order = len(rank)
+            rank.update(dict.fromkeys(group, order))
+        else:
+            body = group - {head}
+            todo.append({head})
+            todo.extend(reversed(_scc(body, {b: successors[b] & body for b in body})))
+    return rank
 
 
 def _graph(cfg):
@@ -555,9 +623,7 @@ def propagate(cfg, annotation, *, initial_registry=None, initial_state=None,
 
 
 def _row_key(state):
-    """A relation row, never a pointwise union of unrelated alternatives."""
-    return (tuple(sorted((loc.kind, loc.name, tuple(sorted(ids)))
-                         for loc, ids in state.items() if ids)), *row_failure_key(state))
+    return _Snapshots().key(state)
 
 
 def _factor_rows(rows, registry, evidence_only):
@@ -603,6 +669,19 @@ def _factor_rows(rows, registry, evidence_only):
     return rows
 
 
+def _loses_support(previous, lost, rows):
+    """Each old tuple needs a single covering row with the same control.
+    Independent unions per column would invent cross-branch combinations.
+    """
+    for key in lost:
+        old = previous[key]
+        if not any(key[1:] == other[1:] and old.keys() == row.keys()
+                   and all(ids <= row[loc] for loc, ids in old.items())
+                   for other, row in rows.items()):
+            return True
+    return False
+
+
 def _solve_relations(cfg, annotation, interpreter, registry, initial_data, seed,
                      roots, predecessors, successors, dominators, live, *,
                      initial, initializers, schedule, max_variants):
@@ -613,12 +692,11 @@ def _solve_relations(cfg, annotation, interpreter, registry, initial_data, seed,
     that contribution also retracts obsolete routes, without deleting Data history.
     """
     instructions = {ir["id"]: ir for b in cfg["blocks"].values() for ir in b["instructions"]}
-    has_merge = {block: any(op.op == "merge"
-        for ir in value["instructions"] if ir["id"] in annotation.ir_semantics
-        for _, _, event in iter_scoped_events(annotation.ir_semantics[ir["id"]])
-        for op in event.atomic_ops) for block, value in cfg["blocks"].items()}
     unmodeled = unmodeled_ids(annotation)
+    snapshot = _Snapshots()
+    transfers = Transfers(interpreter)
     inputs, outcomes, subscriptions = {}, {}, {}
+    frames = {}
     block_parts, readers = defaultdict(set), defaultdict(set)
     edge_out = {}
     starts_after = defaultdict(set)
@@ -626,21 +704,21 @@ def _solve_relations(cfg, annotation, interpreter, registry, initial_data, seed,
         starts_after[source].add(entry)
     queue, queued = [], set()
     sequence = count(step=1 if schedule == "fifo" else -1)
-    active_rows = 0
-    refresh_queue, refresh_queued = deque(), set()
+    pending = defaultdict(dict)
+    republish = set()
+    refresh_queue = {}
     # Only cyclic components need to discard self-supported old rows when a
     # contribution shrinks, including an internal gate. This is reconstruction;
     # immutable Data and the finite family history remain untouched.
     # Finish predecessor components before evaluating their joins. Initializer
     # order affects scheduling only, never the CFG or the entry snapshots.
     components = _scc(set(cfg["blocks"]), {b: targets | starts_after[b] for b, targets in successors.items()})
-    rank = {block: index for index, component in enumerate(components) for block in component}
+    rank = _loop_order(components, successors, getattr(registry, "region_blocks", {}))
     cyclic_components = {min(component): frozenset(component)
         for component in components
         if len(component) > 1 or any(block in successors[block] for block in component)}
     cyclic_owner = {block: owner for owner, component in cyclic_components.items() for block in component}
-    rebuild_queue, rebuild_queued = deque(), set()
-    rebuilding = set()
+    rebuild_queue = {}
     fault_evidence = {}
     control_joins = reconvergences(successors)
     stats = dict(block_evaluations=0, partition_evaluations=0, data_count=len(registry),
@@ -655,16 +733,17 @@ def _solve_relations(cfg, annotation, interpreter, registry, initial_data, seed,
         stats["projected_locations_removed"] += len(state) - len(value)
         return value
 
-    def enqueue(part, reason):
-        if part in inputs and part not in queued:
-            queued.add(part)
-            heappush(queue, (rank[part[0]], next(sequence), part))
-            stats[reason] += 1
+    def schedule_block(block):
+        if block not in queued:
+            queued.add(block)
+            heappush(queue, (rank[block], next(sequence), block))
 
-    def refresh_later(block):
-        if block not in refresh_queued:
-            refresh_queued.add(block)
-            refresh_queue.append(block)
+    def enqueue(part, reason):
+        block = part[0]
+        if part in inputs and part not in pending[block]:
+            pending[block][part] = None
+            schedule_block(block)
+            stats[reason] += 1
 
     def detach(part):
         for key in subscriptions.pop(part, {}):
@@ -672,125 +751,140 @@ def _solve_relations(cfg, annotation, interpreter, registry, initial_data, seed,
             if not readers[key]:
                 del readers[key]
 
-    def replace_edge(source, target, rows):
-        edge = (source, target)
-        previous = edge_out.get(edge, {})
-        if rows == previous:
-            return
-        if rows:
-            edge_out[edge] = rows
-        else:
-            edge_out.pop(edge, None)
-        owner = cyclic_owner.get(target)
-        if (owner is not None and previous.keys() - rows.keys()
-                and owner not in rebuild_queued and owner not in rebuilding):
-            rebuild_queued.add(owner)
-            rebuild_queue.append(owner)
-        refresh_later(target)
+    def remove(part):
+        frames.pop(part, None)
+        inputs.pop(part)
+        outcomes.pop(part, None)
+        pending[part[0]].pop(part, None)
+        detach(part)
+        stats["removed_partitions"] += 1
 
-    def rebuild_component(owner):
-        nonlocal active_rows
-        component = cyclic_components[owner]
-        stats["scc_rebuilds"] += 1
-        rebuilding.add(owner)
-        try:
-            for block in sorted(component):
-                for part in block_parts[block]:
-                    active_rows -= len(inputs.pop(part))
-                    outcomes.pop(part, None)
-                    detach(part)
-                    queued.discard(part)
-                    stats["removed_partitions"] += 1
-                block_parts[block] = set()
-            # External incoming rows and root seeds are the only starting support.
-            # Clearing this component cannot recursively schedule itself, while
-            # withdrawn output to another SCC can invalidate that component.
-            for source in sorted(component):
-                for target in sorted(successors[source] | starts_after[source]):
-                    replace_edge(source, target, {})
-            for block in sorted(component):
-                refresh_later(block)
-        finally:
-            rebuilding.remove(owner)
-
-    def publish(block):
-        combined = defaultdict(dict)
-        for part in block_parts[block]:
-            for target, rows in outcomes.get(part, {}).get("outgoing", {}).items():
-                combined[target].update(rows)
-        for target in sorted(successors[block] | starts_after[block]):
-            rows = combined.get(target, {})
-            if len(rows) > max_variants:
-                raise PropagationLimitError("incoming state relation exceeds configured resource budget")
-            stats["max_edge_relation_rows"] = max(stats["max_edge_relation_rows"], len(rows))
-            replace_edge(block, target, rows)
-
-    def partition_key(block, predecessor, state):
-        footprint = ()
-        if hasattr(registry, "bindings"):
-            footprint = tuple(sorted({tuple(sorted(registry.bindings(identity).items()))
-                                      for ids in state.values() for identity in ids}))
-        return (block, predecessor if has_merge[block] else None,
-                predecessor is not None and block in dominators[predecessor], footprint)
+    def offer(block, predecessor, key, row):
+        # Factor only storage this block cannot inspect or change. Keep each
+        # *tuple* of versions, never an independent choice for each address.
+        idle = live.passthrough[block] & row.keys() if block in cyclic_owner else ()
+        if idle:
+            idle = tuple(sorted(idle, key=lambda loc: loc.name))
+            key = (*snapshot.key(row, idle), idle)
+        part = (block, predecessor if interpreter.merges[block] else None,
+                predecessor is not None and block in dominators[predecessor], key)
+        if idle:
+            frame = tuple(snapshot.cell((k, row[k]))[1] for k in idle)
+            group = frames.setdefault(part, set())
+            if frame in group:
+                return part
+            if group:
+                # Entry and exit evidence includes all versions seen. None
+                # of these cells is an operand or an observable write here.
+                prior = inputs[part]
+                row = row.with_state({**row, **{k: prior[k] if row[k] <= prior[k] else prior[k] | row[k] for k in idle}})
+            group.add(frame)
+            if part in inputs:
+                inputs[part] = row
+                enqueue(part, "edge_wakeups")
+        if part not in inputs:
+            inputs[part] = row
+            block_parts[block].add(part)
+            enqueue(part, "edge_wakeups")
+        return part
 
     def refresh(block):
-        nonlocal active_rows
-        grouped = defaultdict(dict)
+        # Replacement is atomic at a block. Keep the previous outgoing
+        # contribution until all newly admitted inputs have been evaluated.
+        for item in block_parts[block]:
+            frames.pop(item, None)
+        keep = set()
         for predecessor in sorted(predecessors[block]):
-            # Outgoing states are already projected at the target entry.
-            # Factoring picks the first compatible group. Reuse the existing
-            # row keys so set iteration during publication cannot pick it.
             incoming = edge_out.get((predecessor, block), {})
             values = (incoming[k] for k in sorted(incoming))
             if block not in cyclic_owner:
                 values = _factor_rows(values, registry, live.evidence_only[block])
             for row in values:
-                grouped[partition_key(block, predecessor, row)][_row_key(row)] = row
+                keep.add(offer(block, predecessor, snapshot.key(row), row))
         if block in roots:
-            # Already loaded and freshly initialized calls are separate rows.
-            # Neither one is a CFG predecessor of the entry.
             row = project(initial, live.block_in[block])
-            grouped[partition_key(block, None, row)][_row_key(row)] = row
-            for cold in edge_out.get((initializers.get(block), block), {}).values():
-                grouped[partition_key(block, None, cold)][_row_key(cold)] = cold
-        old = block_parts[block]
-        removed = old - grouped.keys()
-        for part in removed:
-            active_rows -= len(inputs.pop(part))
-            outcomes.pop(part, None)
-            detach(part)
-            queued.discard(part)
-            stats["removed_partitions"] += 1
-        block_parts[block] = set(grouped)
-        for part, rows in grouped.items():
-            if rows != inputs.get(part):
-                active_rows += len(rows) - len(inputs.get(part, ()))
-                inputs[part] = rows
-                enqueue(part, "edge_wakeups")
-        stats["max_active_relation_rows"] = max(stats["max_active_relation_rows"], active_rows)
-        block_rows = sum(len(inputs[part]) for part in block_parts[block])
-        stats["max_block_relation_rows"] = max(stats["max_block_relation_rows"], block_rows)
-        maxima = stats["block_relation_row_maxima"]
-        maxima[block] = max(maxima.get(block, 0), block_rows)
+            keep.add(offer(block, None, snapshot.key(row), row))
+            for key, cold in edge_out.get((initializers.get(block), block), {}).items():
+                keep.add(offer(block, None, key, cold))
+        removed = block_parts[block] - keep
         if removed:
-            publish(block)
+            for part in removed:
+                remove(part)
+            block_parts[block] = keep
+            republish.add(block)
+            schedule_block(block)
+
+    def send(source, target, rows, replace):
+        edge = (source, target)
+        previous = edge_out.get(edge, {})
+        lost = previous.keys() - rows.keys() if replace else ()
+        added = {k: row for k, row in rows.items() if k not in previous}
+        if not lost and not added:
+            return
+        if lost:
+            combined = rows
+        else:
+            previous.update(added)
+            combined = previous
+        if len(combined) > max_variants:
+            raise PropagationLimitError("incoming state relation exceeds configured resource budget")
+        stats["max_edge_relation_rows"] = max(stats["max_edge_relation_rows"], len(combined))
+        edge_out[edge] = combined
+        owner = cyclic_owner.get(target)
+        if owner is not None and lost and _loses_support(previous, lost, combined):
+            rebuild_queue[owner] = None
+        elif lost or owner is None or source in starts_after and target in starts_after[source]:
+            refresh_queue[target] = None
+        else:
+            for key, row in added.items():
+                offer(target, source, key, row)
+
+    def rebuild_component(owner):
+        component = cyclic_components[owner]
+        stats["scc_rebuilds"] += 1
+        for block in sorted(component):
+            for part in block_parts[block]:
+                remove(part)
+            block_parts[block].clear()
+            republish.discard(block)
+            for target in sorted(successors[block] | starts_after[block]):
+                if target in component:
+                    edge_out.pop((block, target), None)
+                else:
+                    send(block, target, {}, True)
+            refresh_queue[block] = None
+
+    def publish(block, batch, replace):
+        combined = defaultdict(dict)
+        for part in block_parts[block] if replace else batch:
+            for target, rows in outcomes.get(part, {}).get("outgoing", {}).items():
+                if len(frames.get(part, ())) <= 1:
+                    combined[target].update(rows)
+                    continue
+                # Restore the exact co-occurring storage versions on exit.
+                for row in rows.values():
+                    for frame in frames[part]:
+                        exact = row.with_state({**row, **{b.location: b.data_ids for b in frame if b.location in row}})
+                        combined[target][snapshot.key(exact)] = exact
+        for target in sorted(successors[block] | starts_after[block]):
+            send(block, target, combined[target], replace)
 
     def evaluate(part):
         block, predecessor, backedge, _ = part
-        rows = inputs[part]
-        stats["max_partition_rows"] = max(stats["max_partition_rows"], len(rows))
-        current = {"records": {}, "outgoing": defaultdict(dict), "failed": {},
+        row = inputs[part]
+        # A partition keeps the current contributions. Joining them here
+        # would copy all immutable bindings on every intermediate update.
+        current = {"records": defaultdict(list), "outgoing": defaultdict(dict), "failed": {},
                    "attempted": set(), "unmodeled": set(), "diagnostics": [],
                    "errors": set(), "blocked": defaultdict(set)}
-        candidates = defaultdict(list)
         with registry.observe_reads() as observed:
             try:
                 interpreter.current_block = block
                 instructions = cfg["blocks"][block]["instructions"]
                 dispatch = instructions[-1].get("metadata", {}).get("outcome_dispatch") if instructions else None
-                paths = deque((0, rows[key], FailureRow(rows[key], unavailable=rows[key].unavailable,
-                    controls={cause: join for cause, join in rows[key].controls.items() if join != block}),
-                    set(successors[block]), [], None) for key in sorted(rows))
+                paths = deque([(0, row, FailureRow(row, unavailable=row.unavailable,
+                    controls={cause: join for cause, join in row.controls.items() if join != block}),
+                    set(successors[block]), [], None)])
                 while paths:
                     start, incoming, state, allowed, decisions, selected_route = paths.popleft()
                     # Only merge uses predecessor snapshots. Its selected row is
@@ -831,26 +925,32 @@ def _solve_relations(cfg, annotation, interpreter, registry, initial_data, seed,
                             # does not consume it. Keep that limitation local while
                             # allowing the new independently known value onward.
                             evidence_causes = set().union(*(state.unavailable.get(loc, ()) for loc in evidence_reads))
+                            entry = snapshot.atoms(state)
                             with registry._transaction():
                                 evaluated = True
                                 try:
-                                    record = interpreter.evaluate(ir, spec, FlowState.from_mapping(state))
+                                    if block in cyclic_owner:
+                                        record, after, branches, attempt_diagnostics = transfers.evaluate(
+                                            ir, spec, snapshot, state, reads | writes | evidence_reads)
+                                    else:
+                                        record = interpreter.evaluate(ir, spec, snapshot(state))
+                                        after, branches = mapping(record.exit_state), interpreter.outcome_states
                                 except (PendingValue, OperationExecutionError, PropagationLimitError):
                                     attempt_diagnostics = interpreter.last_diagnostics
                                     for diagnostic in attempt_diagnostics:
                                         if diagnostic["code"] == "missing_part":
                                             diagnostic["observed_data"] = plain(registry.get(diagnostic["data_id"]))
                                     raise
-                            current["blocked"][identity].update(evidence_causes)
-                            state = state.with_state(mapping(record.exit_state))
+                            if evidence_causes:
+                                current["blocked"][identity].update(evidence_causes)
+                            state = state.with_state(after)
                             for loc in clears:
                                 state.unavailable.pop(loc, None)
                             state = project(state, live.after[identity])
-                            record = record.model_copy(update={"exit_state": FlowState.from_mapping(state)})
                             if selected_route is not None and index == len(instructions) - 1:
                                 record = record.model_copy(update={"outcome_routes": [selected_route]})
                                 allowed &= {selected_route.target}
-                            candidates[identity].append(record)
+                            current["records"][identity].append((record, entry, snapshot.atoms(state)))
                             for event_index, event in enumerate(record.events):
                                 if hasattr(event, "atomic_ops"):
                                     for op_index, op in enumerate(event.atomic_ops):
@@ -864,7 +964,7 @@ def _solve_relations(cfg, annotation, interpreter, registry, initial_data, seed,
                                 next_rows = {}
                                 cases = {case.case_id: (case.disposition, binding.return_index)
                                          for binding in spec.outcome_bindings for case in binding.cases}
-                                for exit_row, trace in interpreter.outcome_states:
+                                for exit_row, trace in branches:
                                     row = project(state.with_state(exit_row), live.after[identity])
                                     disposition, index_out = cases[trace.case_id]
                                     route = None
@@ -879,13 +979,13 @@ def _solve_relations(cfg, annotation, interpreter, registry, initial_data, seed,
                                         slot = FlowLocation(kind="result", name=ir["outputs"][index_out]["identifier"])
                                         if slot in row and hasattr(registry, "bindings") and all(registry.bindings(v) for v in trace.values):
                                             ids = row.pop(slot)
-                                            key = (_row_key(row), trace.case_id, slot)
+                                            key = (snapshot.key(row), trace.case_id, slot)
                                             previous = next_rows.get(key)
                                             row[slot] = ids | previous[0][slot] if previous else ids
                                         else:
-                                            key = (_row_key(row), trace.case_id)
+                                            key = (snapshot.key(row), trace.case_id)
                                     else:
-                                        key = (_row_key(row), trace.case_id if route is not None else None)
+                                        key = (snapshot.key(row), trace.case_id if route is not None else None)
                                     next_rows[key] = row, route
                                 if len(paths) + len(next_rows) > max_variants:
                                     raise PropagationLimitError("outcome state relation exceeds configured resource budget")
@@ -917,13 +1017,12 @@ def _solve_relations(cfg, annotation, interpreter, registry, initial_data, seed,
                                 shared = live.shared_at_entry[root]
                                 cold = project(state, shared)
                                 cold.update(project(initial, live.block_in[root] - shared))
-                                current["outgoing"][root][_row_key(cold)] = cold
+                                current["outgoing"][root][snapshot.key(cold)] = cold
                         for target, guarded in _guarded_outgoing(state, allowed, decisions, registry, max_variants,
                                                                 interpreter.comparisons):
                             projected = project(state.with_state(guarded), live.edge_in[block, target])
-                            current["outgoing"][target][_row_key(projected)] = projected
+                            current["outgoing"][target][snapshot.key(projected)] = projected
             finally:
-                current["records"] = {ir: _join_ir_records(values) for ir, values in candidates.items()}
                 outcomes[part] = current
                 detach(part)
                 subscriptions[part] = dict(observed)
@@ -933,53 +1032,72 @@ def _solve_relations(cfg, annotation, interpreter, registry, initial_data, seed,
                 stats["block_evaluations"] += 1
                 counts = stats["block_evaluation_counts"]
                 counts[block] = counts.get(block, 0) + 1
-        # First-read versions catch a later mutation in this same attempt.
+
+    def solve_block(block):
+        batch = pending.pop(block, {})
+        replace = block in republish
+        republish.discard(block)
+        size = len(block_parts[block])
+        stats["max_active_relation_rows"] = max(stats["max_active_relation_rows"], len(inputs))
+        stats["max_block_relation_rows"] = max(stats["max_block_relation_rows"], size)
+        stats["max_partition_rows"] = max(stats["max_partition_rows"], int(size > 0))
+        maxima = stats["block_relation_row_maxima"]
+        maxima[block] = max(maxima.get(block, 0), size)
+        for part in batch:
+            prior = outcomes.get(part)
+            evaluate(part)
+            if prior and not replace:
+                current = outcomes[part]["outgoing"]
+                replace = any(rows.keys() - current.get(target, {}).keys()
+                              for target, rows in prior["outgoing"].items())
+        # One read invalidation and publication pass per batch, including
+        # changes to descriptors observed earlier in this very batch.
         changed = registry.take_changes()
         stats["registry_changed_keys"] += len(changed)
         for key in changed:
             for consumer in tuple(readers.get(key, ())):
                 if subscriptions[consumer][key] != registry.key_version(key):
                     enqueue(consumer, "dependency_wakeups")
-        # Adjacent partitions of a non-cyclic block have no dependent
-        # successor until the final partition publishes the combined result.
-        if block in cyclic_owner or not queue or queue[0][2][0] != block or queue[0][2] not in queued:
-            publish(block)
+        publish(block, batch, replace)
 
-    registry.take_changes()  # Initial seeds have no previous consumers.
+    registry.take_changes()
     status, diagnostics = "complete", []
     coverage = {ir_id: "not_reached" for ir_id in instructions}
-    for block in sorted(roots):
-        refresh_later(block)
+    refresh_queue.update(dict.fromkeys(sorted(roots)))
     try:
         while queue or refresh_queue or rebuild_queue:
-            while refresh_queue or rebuild_queue:
-                if rebuild_queue:
-                    owner = rebuild_queue.popleft()
-                    rebuild_queued.remove(owner)
-                    rebuild_component(owner)
-                else:
-                    block = refresh_queue.popleft()
-                    refresh_queued.remove(block)
-                    refresh(block)
-            if not queue:
-                continue
-            _, _, part = heappop(queue)
-            if part not in queued:
-                continue
-            queued.remove(part)
-            if part in inputs:
-                evaluate(part)
+            while rebuild_queue:
+                owner, _ = rebuild_queue.popitem()
+                rebuild_component(owner)
+            while refresh_queue:
+                block, _ = refresh_queue.popitem()
+                refresh(block)
+            if queue:
+                _, _, block = heappop(queue)
+                queued.remove(block)
+                solve_block(block)
     except PropagationLimitError as error:
         status = "resource_limit"
         diagnostics.append({"code": "resource_limit", "reason": str(error)})
+    transfers.known.clear()
+    # No subsequent transfer needs the worklist's private execution states.
+    inputs.clear()
+    frames.clear()
+    edge_out.clear()
+    subscriptions.clear()
+    readers.clear()
     candidates, failures, stopped = defaultdict(list), {}, set()
     error_scopes = defaultdict(set)
-    for part in sorted(outcomes, key=repr):
-        item = outcomes[part]
+    # Preserve stable alternative order without holding rendered keys for the whole graph.
+    ordered = (part for block in sorted(block_parts) for part in sorted(block_parts[block], key=repr))
+    for part in ordered:
+        item = outcomes.pop(part, None)
+        if item is None:  # A resource stop may have left queued rows unevaluated.
+            continue
         for ir in item["attempted"]:
             coverage[ir] = "not_solved"
-        for ir, record in item["records"].items():
-            candidates[ir].append(record)
+        for ir, records in item["records"].items():
+            candidates[ir].extend(records)
         failures.update(item["failed"])
         stopped.update(item["unmodeled"])
         for cause in item["errors"]:
@@ -989,7 +1107,8 @@ def _solve_relations(cfg, annotation, interpreter, registry, initial_data, seed,
                 error_scopes[cause].add(ir)
         diagnostics.extend(item["diagnostics"])
     for ir, variants in candidates.items():
-        coverage[ir] = "processed_with_placeholder" if any(row.used_placeholder() for row in variants) else "processed"
+        placeholder = any(record.used_placeholder() for record, _, _ in variants)
+        coverage[ir] = "processed_with_placeholder" if placeholder else "processed"
     for cause, affected in sorted(error_scopes.items()):
         diagnostic = fault_evidence[cause]
         diagnostics.append({**diagnostic, "affected_instruction_ids": sorted(affected)})
@@ -1013,12 +1132,7 @@ def _solve_relations(cfg, annotation, interpreter, registry, initial_data, seed,
             item["code"] == "unresolved_path" for item in diagnostics)):
         status = "incomplete"
     stats["compatible_candidates"] = getattr(interpreter, "compatible_candidates", 0)
-    # No subsequent transfer needs the worklist's private execution states.
-    outcomes.clear()
-    inputs.clear()
-    edge_out.clear()
-    subscriptions.clear()
-    readers.clear()
+    stats["transfer_hits"], stats["transfer_misses"] = transfers.hits, transfers.misses
     return _finish(cfg, interpreter.annotation, registry, initial_data, seed, candidates, coverage,
                    status, diagnostics, stats, set().union(*error_scopes.values()) | failures.keys())
 

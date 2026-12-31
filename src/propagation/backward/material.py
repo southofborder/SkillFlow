@@ -111,34 +111,12 @@ def prepare_demand_review(facts, task, annotation, candidate, *, queue_order="fi
     engine = DemandEngine(facts, task, annotation, parsed.model_dump(mode="json"), targets,
                           input_contract_review=input_contract_review)
     result = engine.solve(queue_order=queue_order)
-    validate_demand_result(result)
     from skillflow.propagation.backward.results import validate_result_references
-    validate_result_references(result, facts, targets, input_contract_review=input_contract_review, engine=engine)
-    return DemandReview(deepcopy(result), {"targets": deepcopy(targets)})
+    checked = validate_result_references(result, facts, targets, input_contract_review=input_contract_review, engine=engine)
+    return DemandReview(checked, {"targets": deepcopy(targets)})
 
 
 def validate_demand_result(result):
-    """Validate a stored business result; recomputation is the replay's job."""
+    """DemandResult checks the graph and its internal references in one pass."""
     from skillflow.propagation.backward.results import validate_result_shape
-    result = validate_result_shape(result)
-    if set(result) != {"schema_version", "status", "goals", "derivations", "sinks", "diagnostics", "coverage", "traceability", "input_assessments", "input_findings", "input_contract_review_sha256"}:
-        raise ValueError("Demand result fields differ")
-    if not isinstance(result["derivations"], dict) or not isinstance(result["sinks"], list):
-        raise ValueError("Invalid demand collections")
-    derivations = result["derivations"]
-    for key, item in derivations.items():
-        if not set(item.get("parents", [])) <= derivations.keys() or key in item.get("parents", []):
-            raise ValueError("Invalid demand derivation reference")
-    ids = [s["id"] for s in result["sinks"]]
-    if len(ids) != len(set(ids)):
-        raise ValueError("Duplicate sink review")
-    diagnostic_ids = {d["id"] for d in result["diagnostics"]}
-    if len(diagnostic_ids) != len(result["diagnostics"]):
-        raise ValueError("Duplicate demand diagnostic")
-    for sink in result["sinks"]:
-        for field in ("demanded_information", "conservative_retention"):
-            if not set(sink[field]) <= derivations.keys():
-                raise ValueError("Dangling sink demand")
-        if not set(sink["limitations"]) <= diagnostic_ids:
-            raise ValueError("Dangling sink limitation")
-    return deepcopy(result)
+    return validate_result_shape(result)

@@ -206,7 +206,9 @@ def _limit_shared_edits(assessments, data, engine=None):
             continue
         # A removable parent in one invocation can support a narrower edit in
         # another. Snapshot these facts before restricting any wider edits.
+        # The cited counterexample must survive reordering by saved assessment ID.
         group.sort(key=lambda item: item["instruction_id"])
+        returns.sort(key=lambda pair: pair[0]["instruction_id"])
         paths, edits = defaultdict(list), defaultdict(list)
         for item in group:
             for row in item["ranges"]:

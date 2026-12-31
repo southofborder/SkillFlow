@@ -17,24 +17,26 @@ from skillflow.propagation.forward.selectors import literal_children, observed_c
 
 def derivation_problem_refs(engine):
     """Follow actual derivation ancestry, not all fields in a shared IR."""
-    refs, children = {}, defaultdict(set)
+    refs, children = {}, defaultdict(list)
     for key, row in engine.derivations.items():
-        refs[key] = {rule.split(":", 1)[1] for rule in row["rules"]
-                     if rule.startswith(("input_contract_gap:", "unavailable_dependency:", "selector_gap:", "outcome_gap:"))}
+        refs[key] = frozenset(rule.split(":", 1)[1] for rule in row["rules"]
+                              if rule.startswith(("input_contract_gap:", "unavailable_dependency:", "selector_gap:", "outcome_gap:")))
         for parent in row["parents"]:
-            children[parent].add(key)
-    queue = deque(key for key in sorted(refs) if refs[key])
+            children[parent].append(key)
+    queue = deque(key for key in refs if refs[key])
     queued = set(queue)
     while queue:
         key = queue.popleft()
-        queued.discard(key)
-        for child in sorted(children[key]):
-            added = refs[key] - refs[child]
-            if added:
-                refs[child].update(added)
-                if child not in queued:
-                    queue.append(child)
-                    queued.add(child)
+        queued.remove(key)
+        inherited = refs[key]
+        for child in children.get(key, ()):
+            prior = refs[child]
+            if inherited <= prior:
+                continue
+            refs[child] = inherited if prior <= inherited else prior | inherited
+            if child not in queued:
+                queue.append(child)
+                queued.add(child)
     return refs
 
 
@@ -583,6 +585,15 @@ def build_input_assessments(engine, *, sinks=None, problem_refs=None):
         finding.update(origin="demand_analysis", source_review_refs=[], source_finding=None)
     engine.input_location_builder = builder
     return sorted(results, key=lambda r: r["id"]), sorted(findings, key=lambda r: r["id"])
+
+
+def deletable_inputs(result):
+    """Group confirmed edits once, using the same use coordinates for review and inference."""
+    grouped = defaultdict(list)
+    for item in result.get("input_assessments", ()):
+        if item["node_kind"] == "op_input" and any(r["status"] == "deletable" for r in item["ranges"]):
+            grouped[item["operation_id"], item["input_index"]].append(item)
+    return {key: {"input_assessments": items} for key, items in grouped.items()}
 
 
 def deletable_reduction(result, operation_id, input_index, data_id, path):

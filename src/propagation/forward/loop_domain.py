@@ -42,6 +42,7 @@ class LoopFactRegistry(DataRegistry):
         self.max_facts = 100000
         self.regions = {}
         self.member_scopes = {}
+        self.symbolic_members = set()
         self.member_sources = {}
         self.ir_blocks = {}
         self.ir_orders = {}
@@ -59,21 +60,26 @@ class LoopFactRegistry(DataRegistry):
         return len(self._records) + len(self.facts)
 
     def contains_data(self, identity):
-        self._read_data(identity)
-        return identity in self._records or identity in self.facts
+        if identity in self.facts:
+            return True
+        return super().contains_data(identity)
 
     def data_ids(self):
         return (*self._records, *self.facts)
 
     def family_producer(self, identity):
-        self._read_data(identity)
         fact = self.facts.get(identity)
-        return fact["producer"] if fact is not None else identity
+        if fact is None:
+            self._read_data(identity)
+            return identity
+        return fact["producer"]
 
     def bindings(self, identity):
-        self._read_data(identity)
+        # The producer and coordinates are part of the immutable family
+        # identity. Only reading its contents depends on growing variants.
         if identity in self.facts:
             return dict(self.facts[identity]["bindings"])
+        self._read_data(identity)
         value = self._records.get(identity)
         if value and value.data.origin.part_of:
             return self.bindings(value.data.origin.part_of)
@@ -108,7 +114,7 @@ class LoopFactRegistry(DataRegistry):
         return {scope: value for scope, value in bindings.items()
                 if region is None or owner(scope) != region}
 
-    def carried_bindings(self, identity, *, region=None):
+    def carried_bindings(self, identity, *, region=None, single=False):
         """Retain one incoming tuple choice independently of its next use.
 
         Views do not create a new generation. A newly computed value requiring
@@ -129,13 +135,23 @@ class LoopFactRegistry(DataRegistry):
                 continue
             if region is not None and member and self.member_scopes[scope] != region:
                 continue
+            if region is not None and predecessor and scope.removeprefix("predecessor:") not in self.region_blocks.get(region, ()):
+                continue  # enclosing choice remains current across the inner backedge
+            # A symbolic element of one accumulator carries no concrete
+            # index to pair with the next iteration. Its actual source
+            # remains in the corresponding variant of the equation.
+            if single and ((scope, selector) in self.symbolic_members or predecessor):
+                del bindings[scope]
+                continue
             if region is not None and scope == "predecessor:" + region:
                 # The new incoming edge replaces this header's old edge. Its
                 # tuple choice is retained by member axes and relation states.
                 del bindings[scope]
                 continue
             incoming = "incoming:" + scope
-            if incoming not in bindings:
+            # A predecessor is a control coordinate of this tuple. On a
+            # backedge the new witness supersedes that gate's old choice.
+            if incoming not in bindings or predecessor:
                 bindings[incoming] = selector
             elif bindings[incoming] != selector and not transparent:
                 bindings["unresolved:" + scope] = "multiple_generations"
@@ -183,7 +199,7 @@ class LoopFactRegistry(DataRegistry):
     def family(self, scope, position, inputs, content, origin, bindings=None):
         return self.get(self.family_id(scope, position, inputs, content, origin, bindings))
 
-    def family_id(self, scope, position, inputs, content, origin, bindings=None):
+    def family_id(self, scope, position, inputs, content, origin, bindings=None, *, expression=False):
         """Publish one alternative without copying all previously known variants."""
         bindings = self.combine_bindings(inputs) if bindings is None else dict(bindings)
         if bindings is None:
@@ -200,10 +216,13 @@ class LoopFactRegistry(DataRegistry):
             content = OpaqueContent()
         variant = LoopVariant(inputs=list(inputs), content=content,
             dependencies=origin.dependencies, acquired_from=origin.acquired_from)
-        variant_id = canonical_sha256(variant.model_dump(mode="json"))
+        # An evaluated expression is a function of the whole input tuple.
+        # As its inputs grow, its earlier estimate is not another execution.
+        variant_id = canonical_sha256(variant.inputs if expression else variant.model_dump(mode="json"))
         fact = self.facts.get(data_id)
-        if fact is None or variant_id not in fact["variants"]:
-            if self._fact_count >= self.max_facts:
+        old = fact["variants"].get(variant_id) if fact else None
+        if old is None or (expression and key(old.content) != key(content)):
+            if old is None and self._fact_count >= self.max_facts:
                 from skillflow.propagation.forward.interpreter import PropagationLimitError
                 raise PropagationLimitError("finite loop relation resource budget exceeded")
             # Check local family shape once; later reads assemble only owned models.
@@ -224,7 +243,7 @@ class LoopFactRegistry(DataRegistry):
             values = fact["variants"]
             self._computation.remember(values, variant_id)
             values[variant_id] = variant
-            self._fact_count += 1
+            self._fact_count += int(old is None)
             self.fact_revision += 1
             self._computation.changed(("data", data_id))
         return data_id
@@ -310,6 +329,7 @@ class LoopFactRegistry(DataRegistry):
                         return None
                     field = self.facts.get(part.data)
                     if field and field["scope"] == "field:" + field["producer"]:
+                        self._read_data(part.data)
                         return frozenset(v.content.base for v in field["variants"].values())
                     return frozenset([part.data])
                 if part.path[:len(path)] == path or path[:len(part.path)] == part.path:

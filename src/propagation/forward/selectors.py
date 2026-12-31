@@ -11,46 +11,66 @@ from skillflow.processing.units.literals import (
 from skillflow.propagation.data.summary import AtLeast, collection_length, content_description
 
 
-def _values(data, identity, path, seen=frozenset()):
+def _values(data, identity, path, seen=frozenset(), *, presence=False):
     marker = (identity, tuple(path))
     if marker in seen or any(node == identity for node, _ in seen):
         yield _UNKNOWN
         return
     content = content_description(data, identity)
-    yield from _options(data, content, path, seen | {marker})
+    yield from _options(data, content, path, seen | {marker}, presence)
 
 
-def _options(data, content, path, seen):
+def _options(data, content, path, seen, presence):
     form = content["form"]
     if form == "literal":
-        yield _select_literal(content["value"], path)
+        yield _select_literal(content["value"], path, invalid=_UNKNOWN if presence else _MISSING)
     elif form == "opaque" and content.get("known_object") and not path:
         yield {}
     elif form == "loop_summary" and content["variants"]:
         for variant in content["variants"]:
-            yield from _options(data, variant["content"], path, seen)
+            yield from _options(data, variant["content"], path, seen, presence)
     elif form == "selection" and all(type(x) in (int, str) for x in content["path"]):
-        yield from _values(data, content["base"], [*content["path"], *path], seen)
+        yield from _values(data, content["base"], [*content["path"], *path], seen, presence=presence)
     elif form == "whole_except":
         if any(path[:len(p)] == p for p in content["excluded_parts"]):
             yield _MISSING
         else:
-            yield from _values(data, content["base"], path, seen)
+            yield from _values(data, content["base"], path, seen, presence=presence)
     elif form in {"known_parts", "field_updates"}:
+        if presence and form == "known_parts" and not content.get("parts_complete"):
+            # A requested projection of an open source is not proof it was supplied.
+            yield _UNKNOWN
+            return
         for part in content["updates" if form == "field_updates" else "parts"]:
             prefix = part["path"]
+            if presence and path == prefix:
+                # The member exists even when its value is opaque.
+                yield True
+                return
             if path[:len(prefix)] == prefix:
-                yield from _values(data, part["data"], path[len(prefix):], seen)
+                yield from _values(data, part["data"], path[len(prefix):], seen, presence=presence)
                 return
             if prefix[:len(path)] == path:
                 yield {} if type(prefix[len(path)]) is str else []
                 return
         if form == "field_updates":
-            yield from _values(data, content["base"], path, seen)
+            yield from _values(data, content["base"], path, seen, presence=presence)
+        elif presence and path and any(type(part["path"][0]) is not type(path[0]) for part in content["parts"]):
+            yield _UNKNOWN
         else:
             yield _MISSING if path and content.get("parts_complete") else _UNKNOWN
     else:
         yield _UNKNOWN
+
+
+def field_presence(data, identity, path):
+    """Only agreement across current alternatives proves a branch outcome."""
+    seen = set()
+    for value in _values(data, identity, path, presence=True):
+        if value is _UNKNOWN:
+            return None
+        seen.add(value is not _MISSING)
+    return next(iter(seen)) if len(seen) == 1 else None
 
 
 def boolean_outcomes(data, identity):
@@ -94,16 +114,45 @@ def _lengths(data, identity, path):
             yield _UNKNOWN if size == AtLeast(0) else size
 
 
+def _python_values(data, identity, path):
+    # A symbolic element describes possible members. Only a literal, a
+    # complete shape or a proven bound establishes emptiness or non-emptiness.
+    from skillflow.propagation.data.summary import _select
+    contents = _select(data, identity, path, frozenset())
+    if not contents:
+        yield _UNKNOWN
+    for content in contents:
+        if content["form"] == "literal":
+            yield content["value"]
+        elif content["form"] == "known_parts" and content.get("parts_complete") and all(
+                type(part["path"][0]) in (str, int) for part in content["parts"]):
+            yield bool(content["parts"])
+        elif content["form"] in {"accumulated_collection", "mapped_collection"}:
+            size = collection_length(data, [content])
+            yield _UNKNOWN if size == AtLeast(0) else size
+        else:
+            yield _UNKNOWN
+
+
 def _json_outcomes(data, identity, selector):
     tests = selector["tests"]
     outcomes = set()
+    if tests == [{"kind": "missing"}] and selector["path"] and not selector.get("property"):
+        found = field_presence(data, identity, selector["path"])
+        if not found:
+            return {0, 1} if found is None else {0}
+        # An explicit undefined occupies a real member but still selects
+        # the default arm. A structure-only presence test stops above.
+        return {int(value is not _MISSING) for value in _values(data, identity, selector["path"])}
     observations = _lengths if selector.get("property") == "cardinality" else _values
+    if tests == [{"kind": "python_truthy"}] and observations is _values:
+        observations = _python_values
     for value in observations(data, identity, selector["path"]):
         if value is _UNKNOWN:
             return set(range(len(tests) + 1))
         elif isinstance(value, AtLeast):
             for i, test in enumerate(tests):
-                if test["kind"] == "js_truthy":
+                if test["kind"] in {"js_truthy", "python_truthy"}:
                     outcomes.add(i)
                     break
                 if (test["kind"] == "equals" and type(test["value"]) in (int, float)
@@ -154,9 +203,10 @@ def _selector_subject(data, identity, path, prop=None):
     return "selector:" + canonical_sha256([identity, path, prop] if prop else [identity, path]) + ":"
 
 
-_TYPE_DOMAINS = {"object": {"object"}, "array": {"array"}, "string": {"empty", "text"},
+_TYPE_DOMAINS = {"object": {"object", "empty_object"}, "array": {"array", "empty_array"}, "string": {"empty", "text"},
                  "nonempty_string": {"text"}, "null": {"null"}, "missing": {"missing"},
-                 "js_truthy": {"object", "array", "text", "true", "nonzero"}}
+                 "js_truthy": {"object", "empty_object", "array", "empty_array", "text", "true", "nonzero"},
+                 "python_truthy": {"object", "array", "text", "true", "nonzero"}}
 _ATOMS = set.union(*_TYPE_DOMAINS.values(), {"false", "zero"})
 
 

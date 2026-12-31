@@ -1,7 +1,7 @@
 """Deterministic abstract operations, never execution of Skill code or opcodes."""
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 from copy import deepcopy
 from itertools import product
 import json
@@ -68,12 +68,16 @@ def mapping(state: FlowState) -> dict[FlowLocation, frozenset[str]]:
     return {b.location: b.data_ids for b in state.bindings}
 
 
+def join_versions(bindings):
+    """Accumulate each location once, then freeze its versions for publication."""
+    joined = defaultdict(set)
+    for location, ids in bindings:
+        joined[location].update(ids)
+    return {loc: frozenset(ids) for loc, ids in joined.items() if ids}
+
+
 def join_states(states):
-    joined = {}
-    for state in states:
-        for location, ids in state.items():
-            joined[location] = joined.get(location, frozenset()) | ids
-    return {loc: ids for loc, ids in joined.items() if ids}
+    return join_versions(pair for state in states for pair in state.items())
 
 
 def static_key(*parts):
@@ -103,6 +107,10 @@ class TransferInterpreter:
         self.case_contexts = None
         self.case_operand = None
         self.receiver_uses = Counter()
+        self.paired = set()
+        self.inspected = set()
+        self.merges = Counter()
+        self.row_filters = []
         # The solver supplies its already validated specifications. Direct
         # interpreter callers cross this boundary once, never once per value.
         self.specs = (dict(typed_specs) if typed_specs is not None else {
@@ -148,18 +156,39 @@ class TransferInterpreter:
             return
         scopes, sources = {}, {}
         self.receiver_uses.clear()
-        for block in self.cfg["blocks"].values():
+        self.paired.clear()
+        self.inspected.clear()
+        copies = {}
+        self.merges.clear()
+        for block_id, block in self.cfg["blocks"].items():
             for ir in block["instructions"]:
                 spec = self.specs.get(ir["id"])
                 if spec is None:
                     continue
-                for event_index, _, event in iter_scoped_events(spec):
+                for binding in spec.output_bindings:
+                    ref = binding.value
+                    if ref.kind == "input" and ir["inputs"][ref.index]["type"] == "result":
+                        copies[ir["outputs"][binding.output_index]["identifier"]] = ir["inputs"][ref.index]["identifier"]
+                if ir.get("opcode") == "return":
+                    self.inspected.update(v["identifier"] for v in ir.get("inputs", ()) if v["type"] == "result")
+                for event_index, body_index, event in iter_scoped_events(spec):
                     for op_index, operation in enumerate(event.atomic_ops):
                         ref = getattr(operation, "receiver", None)
                         if ref and ref.kind == "input":
                             operand = ir["inputs"][ref.index]
                             if operand["type"] == "result":
                                 self.receiver_uses[operand["identifier"]] += 1
+                        if operation.op == "merge":
+                            self.merges[block_id] += 1
+                        paired = operation.op in {"select_part", "deliver", "write"}
+                        position = ir["id"], event_index, body_index, op_index
+                        if paired or operation.op in {"branch", "member"} or position in self.expressions:
+                            uses = self.paired if paired else self.inspected
+                            for use in active_value_uses(operation, ir):
+                                if use.value.kind == "input":
+                                    operand = ir["inputs"][use.value.index]
+                                    if operand["type"] == "result":
+                                        uses.add(operand["identifier"])
                         if operation.op != "member":
                             continue
                         scope = static_key(self.rule_identity, ir["id"], event_index, op_index, "member")
@@ -167,6 +196,15 @@ class TransferInterpreter:
                         sources[scope] = {"ir": ir["id"], "local": operation.output, "results": [
                             ir["outputs"][binding.output_index]["identifier"] for binding in spec.output_bindings
                             if plain(binding.value) == {"kind": "local", "name": operation.output}]}
+        # A direct copy does not hide a later use of the same version.
+        self.paired.update(self.receiver_uses)
+        for uses in (self.paired, self.inspected):
+            pending = list(uses)
+            while pending:
+                source = copies.get(pending.pop())
+                if source is not None and source not in uses:
+                    uses.add(source)
+                    pending.append(source)
         registry.member_scopes = scopes
         registry.member_sources = sources
 
@@ -532,7 +570,7 @@ class TransferInterpreter:
         return [{**context, **bindings} for context in ambient
                 if compatible_bindings(context, bindings)]
 
-    def _result(self, position, inputs, content, *, relations=None, acquired_from=None, bindings=None):
+    def _result(self, position, inputs, content, *, relations=None, acquired_from=None, bindings=None, expression=False):
         if hasattr(self.registry, "facts") and isinstance(position, list) and len(position) == 4 and position[2] == "collect":
             # Collection candidates are equation inputs, never dynamic sites.
             position = position[:3]
@@ -546,11 +584,18 @@ class TransferInterpreter:
             scope = self.registry.scope_for(position, inputs)
             if scope is not None or bindings:
                 return self.registry.family_id(scope or "correlated:" + str(self.current_block),
-                    position, inputs, content, origin, bindings=bindings)
+                    position, inputs, content, origin, bindings=bindings, expression=expression)
         return self.registry.create_result(
             static_key(self.rule_identity, position, list(inputs)), content=content,
             origin=origin,
         ).id
+
+    def _append_result(self, pos, args, content, *, target=None):
+        # A list and an append-only store both outlive the choice that
+        # contributed the last item. Keep that choice on the item itself.
+        bindings = self.registry.aggregate_bindings(pos, args) if hasattr(self.registry, "aggregate_bindings") else None
+        site = [pos, "append", target.kind, target.name] if target is not None else pos
+        return self._result(site, args, content, bindings=bindings)
 
     def _require_collection_operand(self, identity, seen=frozenset()):
         """Reject known noncollections without demanding a known member set.
@@ -744,16 +789,31 @@ class TransferInterpreter:
         if kind == "merge":
             for index, values in enumerate(inputs):
                 for identity in sorted(values):
-                    carried = (hasattr(self.registry, "aggregate_bindings")
-                               and self.registry.regions.get(ir["id"]) == self.current_block)
-                    bindings = (self.registry.carried_bindings(identity, region=self.current_block) if carried
-                                else dict(self.registry.bindings(identity)) if hasattr(self.registry, "bindings") else {})
-                    bindings["predecessor:" + str(self.current_block)] = op["incoming"][index]["predecessor"]
-                    value = self._result([pos, "carried-use"] if carried else pos,
-                                         [identity], SelectionContent(base=identity, path=[]), bindings=bindings)
+                    block = self.current_block
+                    predecessor = {"predecessor:" + str(block): op["incoming"][index]["predecessor"]}
+                    loop = ir["id"] in getattr(self.registry, "scopes", ())
+                    carried = loop and self.registry.regions.get(ir["id"]) == block
+                    if carried:
+                        bindings = self.registry.carried_bindings(identity, region=block, single=self.merges[block] == 1)
+                    else:
+                        bindings = self.registry.bindings(identity) if hasattr(self.registry, "bindings") else {}
+                    # Paired uses share an incoming-edge coordinate. A test
+                    # only needs distinct values (e.g. initial vs appended),
+                    # not an extra choice inherited by every later operation.
+                    site = [pos, "carried-use"] if carried else pos
+                    results = {item["identifier"] for item in ir["outputs"]}
+                    if not loop or self.merges[block] > 1 or results & self.paired:
+                        bindings.update(predecessor)
+                    elif results & self.inspected:
+                        site = [site, index]
+                    if loop and len(ambient) == 1 and compatible_bindings(bindings, ambient[0]):
+                        bindings.update(ambient[0])
+                    value = self._result(site, [identity], SelectionContent(base=identity, path=[]),
+                                         bindings=bindings)
                     outputs.add(value)
                     slots = [frozenset([identity]) if i == index else frozenset() for i in range(len(inputs))]
-                    alternatives.append(OperationAlternative(inputs=slots, outputs=[frozenset([value])], bindings=bindings))
+                    alternatives.append(OperationAlternative(inputs=slots, outputs=[frozenset([value])],
+                                                             bindings={**bindings, **predecessor}))
         elif kind == "member":
             scope = static_key(self.rule_identity, ir["id"], event_index, op_index, "member")
             for collection in sorted(inputs[0]):
@@ -763,8 +823,11 @@ class TransferInterpreter:
                     selector = plain(entry.selector)
                     source_key = (self.registry.family_producer(collection)
                                   if hasattr(self.registry, "family_producer") else collection)
+                    token = static_key(source_key, selector)
+                    if isinstance(selector, dict) and hasattr(self.registry, "symbolic_members"):
+                        self.registry.symbolic_members.add((scope, token))
                     for context in self._contexts_for([collection], ambient):
-                        bindings = {**context, scope: static_key(source_key, selector)}
+                        bindings = {**context, scope: token}
                         value = self._result(pos, [entry.element.id], SelectionContent(base=collection, path=[entry.selector]), bindings=bindings)
                         outputs.add(value)
                         alternatives.append(OperationAlternative(inputs=[frozenset([collection])], outputs=[frozenset([value])], bindings=bindings))
@@ -813,8 +876,8 @@ class TransferInterpreter:
             branch_targets = sorted({target for candidate in alternatives for target in candidate.branch_targets})
         elif kind == "append":
             for args in self._tuples(inputs):
-                aggregate = self.registry.aggregate_bindings(pos, args) if hasattr(self.registry, "aggregate_bindings") else None
-                value = self._result(pos, args, AccumulatedCollectionContent(base=args[0], added=args[1], mode=op["mode"]), bindings=aggregate)
+                value = self._append_result(pos, args, AccumulatedCollectionContent(
+                    base=args[0], added=args[1], mode=op["mode"]))
                 outputs.add(value)
                 bindings = self.registry.combine_bindings(args) if hasattr(self.registry, "combine_bindings") else {}
                 alternatives.append(OperationAlternative(inputs=[frozenset([a]) for a in args], outputs=[frozenset([value])], bindings=bindings))
@@ -907,9 +970,8 @@ class TransferInterpreter:
                         # Initial sources are seeded once. Absence after an explicit
                         # seed/deletion cannot resurrect a hypothetical old file.
                         raise PendingValue(f"{pos}: append target has no prior content candidates")
-                    appended = frozenset(self._result([pos, "append", target.kind, target.name], args,
-                                                     OpaqueContent())
-                                          for args in self._tuples([old, inputs[0]]))
+                    appended = frozenset(self._append_result(pos, args, OpaqueContent(), target=target)
+                                         for args in self._tuples([old, inputs[0]]))
                     after = appended | before if weak else appended
                 if after:
                     state[target] = after
@@ -972,7 +1034,8 @@ class TransferInterpreter:
             for args in self._tuples(inputs):
                 content, test = ((OpaqueContent(), None) if expression is None else
                                  compute_with_guard(expression, self.registry, op["inputs"], args))
-                value = self._result(pos, args, content, relations=op["dependencies"])
+                value = self._result(pos, args, content, relations=op["dependencies"],
+                                     expression=expression is not None)
                 if test is not None:
                     self.comparisons[value] = test
                 add_output(value, dict(enumerate(args)))
@@ -1032,6 +1095,7 @@ class TransferInterpreter:
     def _coexists(self, state, choice):
         if not choice or not hasattr(self.registry, "bindings"):
             return True
+        self.row_filters.append(choice)
         return all(any(compatible_bindings(choice, self.registry.bindings(value)) for value in ids)
                    for loc, ids in state.items() if loc.kind == "result")
 
@@ -1123,6 +1187,7 @@ class TransferInterpreter:
                     context = {**context, **decision}
                     row = dict(base)
                     if context and hasattr(self.registry, "bindings"):
+                        self.row_filters.append(context)
                         for location, ids in base.items():
                             if location.kind == "result":
                                 kept = frozenset(n for n in ids if compatible_bindings(
@@ -1398,6 +1463,7 @@ class TransferInterpreter:
         return AtomicOpRecord.model_validate(data)
 
     def evaluate(self, ir, typed_spec, entry_state):
+        self.row_filters = []
         self._operation_observations = []
         self._last_diagnostics = []
         self._failed_diagnostics = []

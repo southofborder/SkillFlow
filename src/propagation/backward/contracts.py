@@ -408,7 +408,8 @@ class InputContracts:
     def _truth_matches(self, need):
         if need.get("selector_ref") and need["property"] == "truth":
             guard = self.engine.selector_sources[need["selector_ref"]]["guard"]
-            return guard["tests"][:guard.get("outcome", 0) + 1] == [{"kind": "js_truthy"}]
+            from skillflow.processing.units.selectors import is_truth_test
+            return is_truth_test(guard["tests"][:guard.get("outcome", 0) + 1])
         return True
 
     def _reverse_rule(self, entry, need, output):

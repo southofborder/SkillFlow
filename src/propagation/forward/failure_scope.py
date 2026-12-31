@@ -6,6 +6,8 @@ from skillflow.propagation.forward.liveness import _ambient_locations, _operand_
 
 
 class FailureRow(dict):
+    __slots__ = ("unavailable", "controls")
+
     def __init__(self, state=(), *, unavailable=None, controls=None):
         super().__init__(state)
         self.unavailable = dict(unavailable or {})

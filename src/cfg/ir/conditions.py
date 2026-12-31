@@ -25,8 +25,10 @@ def selector(condition, ir):
         span = ir.get("metadata", {}).get("source_span") or {}
         if span.get("file", "").endswith((".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts")):
             test = "js_truthy"
+        elif span.get("file", "").endswith(".py"):
+            test = "python_truthy"
         else:
-            # Outside JavaScript use the Boolean result of the source predicate.
+            # With no language-specific conversion, require a Boolean result.
             return {"path": condition.get("path", []), "tests": [{"kind": "equals", "value": True}]}
     row = {"kind": test}
     if test == "equals":

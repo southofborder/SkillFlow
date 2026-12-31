@@ -101,6 +101,42 @@ def _relation_ops(name, fields, inputs, reason, unique, *, split, shared=False):
            "parts": parts, "output": name}
 
 
+def inherited_updates(base, fields):
+    """A symbolic member has no fixed offset. Preserve the old collection
+    and the new values as a joint dependency of just that collection.
+    A separately returned selected member can still have an exact update.
+    """
+    from skillflow.processing.contracts.inputs import _selector_prefix
+    fixed, groups = [], defaultdict(list)
+    assigned = []
+    for field in fields:
+        path = field["path"]
+        if any(_selector_prefix(path, old) or _selector_prefix(old, path) for old in assigned):
+            raise ValueError("Inherited member updates must not overlap")
+        assigned.append(path)
+        if {"kind": "each"} not in path or "if" in field or field["property"] != "value":
+            fixed.append(field)
+        else:
+            groups[tuple(path[:path.index({"kind": "each"})])].append(field)
+    for prefix, rows in groups.items():
+        old = {**base, "path": base["path"] + list(prefix)}
+        required = [{**old, "property": "value"}]
+        uncertain = []
+        for row in rows:
+            if source := row.get("copy_from"):
+                required.append({**source, "property": "value"})
+            required.extend(row["depends"])
+            uncertain.extend(row["uncertain"])
+        # A member replacement changes neither cardinality nor the rest of
+        # the container. Keep any supplied inverse on its original subpath.
+        needs = [{"property": "cardinality", "depends": [{**old, "property": "cardinality"}]}]
+        for row in rows:
+            needs.extend({**need, "path": row["path"][len(prefix):] + need.get("path", [])}
+                         for need in row.get("needs", ()))
+        fixed.append(dict(path=list(prefix), property="value", depends=required, uncertain=uncertain, needs=needs))
+    return fixed
+
+
 def _choice_ops(name, fields, ir, unique, resolve, ordinary, ops, *, base=None):
     """Compile choices and object members, inheriting untouched paths from an optional base."""
     from skillflow.processing.compiler.records import _absent
@@ -173,7 +209,7 @@ def _choice_ops(name, fields, ir, unique, resolve, ordinary, ops, *, base=None):
     if len(fields) == 1 and not fields[0]["path"]:
         choose(name, fields[0])
         return
-    parts, children, replaced = [], defaultdict(list), []
+    parts, children = [], defaultdict(list)
     for field in fields:
         path = field["path"]
         if not path or type(path[0]) is not str:
@@ -181,9 +217,6 @@ def _choice_ops(name, fields, ir, unique, resolve, ordinary, ops, *, base=None):
         if base is not None:
             if field.get("property", "value") != "value" or any(type(k) not in (str, int) for k in path):
                 raise ValueError("Replace an inherited member with a value at a fixed field path")
-            if any(p[:len(path)] == path or path[:len(p)] == p for p in replaced):
-                raise ValueError("Inherited member updates must not overlap")
-            replaced.append(path)
         if "if" in field:
             if selected := choose(unique(), field):
                 parts.append({"path": path, **selected})

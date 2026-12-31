@@ -392,7 +392,11 @@ def validate_demand_candidate(
     except ValidationError as error:
         raise schema_error(error, candidate=candidate, schema=CandidateDemand.model_json_schema()) from error
     parsed_task = Task.model_validate(task.model_dump(mode="json") if isinstance(task, Task) else task)
-    requirements = {item.id for item in parsed_task.requirements}
+    return validate_target_bindings(parsed, {item.id for item in parsed_task.requirements}, source_files, targets)
+
+
+def validate_target_bindings(parsed: CandidateDemand, requirements: set[str], source_files, targets) -> CandidateDemand:
+    """Check the program coordinates and evidence of already parsed goals."""
     errors = []
     for goal_index, goal in enumerate(parsed.goals):
         if goal.requirement_id not in requirements:

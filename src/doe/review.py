@@ -114,28 +114,45 @@ def validate_sensitivity_result(result, facts=None, task=None, annotation=None,
                                 demand_candidate=None, sensitivity_candidate=None, *, demand_result=None,
                                 input_contract_review=None, input_edges=None, expected_exposure=None):
     """Strict stored-result and reference checks; this does not re-run inference."""
-    from skillflow.propagation.forward.conditions import payload_input_indices
-    from skillflow.processing.sensitivity.annotations import validate_sensitivity_candidate
     from skillflow.processing.contracts.joint import joint_source_files
     from skillflow.task.targets import validate_demand_candidate
     from skillflow.task.models import Task
-    value = SensitivityResult.model_validate(result).model_dump(mode="json")
     if facts is not None and demand_result is None:
         raise ValueError("Verified demand result is required for sensitivity material validation")
-    expected_demand = validate_demand_result(demand_result) if demand_result is not None else None
-    if expected_demand is not None and expected_demand["input_contract_review_sha256"] != (input_contract_review or {}).get("receipt_sha256"):
+    if isinstance(demand_result, dict) and demand_result.get("input_contract_review_sha256") != (input_contract_review or {}).get("receipt_sha256"):
         raise ValueError("Demand input-contract review identity differs from the validated review receipt")
-    target_index = None
-    def targets():
-        nonlocal target_index
-        if target_index is None:
-            target_index = build_demand_target_index(facts.cfg, annotation["raw_annotation"])
-        return target_index
+    engine = None
+    if facts is not None and annotation is not None:
+        from skillflow.propagation.backward.results import validate_result_references
+        from skillflow.propagation.backward.solver import DemandEngine
+        targets = build_demand_target_index(facts.cfg, annotation["raw_annotation"])
+        if task is not None and demand_candidate is not None:
+            checked_task = task if isinstance(task, Task) else Task.model_validate(task)
+            candidate = validate_demand_candidate(_json(demand_candidate), task=checked_task,
+                source_files=joint_source_files(annotation["material"]), targets=targets)
+            engine = DemandEngine(facts, checked_task, annotation,
+                candidate.model_dump(mode="json"), targets, input_contract_review=input_contract_review)
+            engine.input_edges = input_edges
+        expected_demand = validate_result_references(demand_result, facts, targets,
+            input_contract_review=input_contract_review, engine=engine, input_edges=input_edges)
+    else:
+        expected_demand = validate_demand_result(demand_result) if demand_result is not None else None
+    return _validate_comparisons(result, expected_demand, engine, facts, annotation, sensitivity_candidate,
+                                 input_contract_review, expected_exposure)
+
+
+def _validate_comparisons(result, expected_demand, reference_engine, facts, annotation, sensitivity_candidate,
+                          input_contract_review, expected_exposure):
+    """Check the actual deliveries against one validated demand and its control and ingress index."""
+    from skillflow.propagation.forward.conditions import payload_input_indices
+    from skillflow.processing.sensitivity.annotations import validate_sensitivity_candidate
+    from skillflow.processing.contracts.joint import joint_source_files
+    value = SensitivityResult.model_validate(result).model_dump(mode="json")
     expected_comparisons = {sink["id"]: sink for sink in expected_demand["sinks"]} if expected_demand is not None else None
     sensitivity = value["derivations"]["sensitivity"]
     demand = value["derivations"]["demand"]
     diagnostics = {d["id"]: d for d in value["diagnostics"]}
-    from skillflow.propagation.backward.assessments import derivation_problem_refs
+    from skillflow.propagation.backward.assessments import deletable_inputs, deletable_reduction, derivation_problem_refs
     from types import SimpleNamespace
     problem_refs = derivation_problem_refs(SimpleNamespace(derivations=demand))
     scoped_demand_ids = {row["id"] for row in (expected_demand or {}).get("diagnostics", [])
@@ -143,31 +160,21 @@ def validate_sensitivity_result(result, facts=None, task=None, annotation=None,
     if any("affected_instruction_ids" in row and row["id"] not in scoped_demand_ids for row in diagnostics.values()):
         raise ValueError("Program-scoped sensitivity diagnostics must come from verified demand coverage")
     constraint_analysis = None
-    reference_engine = None
-    if facts is not None and task is not None and annotation is not None and demand_candidate is not None:
-        from skillflow.propagation.backward.solver import DemandEngine
+    if reference_engine is not None:
         from skillflow.propagation.backward.constraints.preservation import ConstraintAnalysis
-        checked_task = task if isinstance(task, Task) else Task.model_validate(task)
-        checked_candidate = validate_demand_candidate(_json(demand_candidate), task=checked_task,
-            source_files=joint_source_files(annotation["material"]), targets=targets())
-        # Rebuild the read-only index and checks, not a second demand solve.
-        reference_engine = DemandEngine(facts, checked_task, annotation,
-            checked_candidate.model_dump(mode="json"), targets(), input_contract_review=input_contract_review)
-        reference_engine.input_edges = input_edges
         constraint_analysis = ConstraintAnalysis(reference_engine)
         if value["constraints"]["checks"] != constraint_analysis.checks:
             raise ValueError("Forward constraint checks differ from verified facts")
-    if expected_demand is not None and facts is not None and annotation is not None:
-        from skillflow.propagation.backward.results import validate_result_references
-        validate_result_references(expected_demand, facts, targets(), input_contract_review=input_contract_review,
-                                   engine=reference_engine, input_edges=input_edges)
     if len(diagnostics) != len(value["diagnostics"]):
         raise ValueError("Duplicate sensitivity diagnostic")
     for records in (sensitivity, demand):
         for identity, row in records.items():
             if not set(row["parents"]) <= records.keys() or identity in row["parents"]:
                 raise ValueError("Invalid sensitivity review derivation reference")
+    edits = deletable_inputs(expected_demand or {})
+    by_data = {}
     for identity, row in sensitivity.items():
+        by_data.setdefault(row["data_id"], {})[identity] = row
         signal = {k: row[k] for k in ("declaration_id", "label", "property", "path", "excluded_paths", "relation")}
         if identity != _id("sensitivity_", [row["data_id"], signal]):
             raise ValueError("Sensitivity derivation identity differs")
@@ -175,14 +182,10 @@ def validate_sensitivity_result(result, facts=None, task=None, annotation=None,
     if facts is not None and annotation is not None and sensitivity_candidate is not None:
         source_files = joint_source_files(annotation["material"])
         validate_sensitivity_candidate(_json(sensitivity_candidate), facts.cfg, annotation["raw_annotation"], source_files)
-        if task is not None and demand_candidate is not None:
-            task = task if isinstance(task, Task) else Task.model_validate(task)
-            task_files = source_files
-            parsed_demand = validate_demand_candidate(_json(demand_candidate), task=task, source_files=task_files,
-                targets=targets())
-            if expected_demand is not None and expected_demand["goals"] != parsed_demand.model_dump(mode="json")["goals"]:
+        if reference_engine is not None:
+            if expected_demand["goals"] != reference_engine.candidate["goals"]:
                 raise ValueError("Verified demand result goals differ from candidate")
-            requirements = {row.id for row in task.requirements}
+            requirements = {row.id for row in reference_engine.task.requirements}
             if any(d["requirement_id"] not in requirements for d in demand.values()):
                 raise ValueError("Sensitivity demand refers to an absent task requirement")
     declarations = build_sensitivity_index(annotation, sensitivity_candidate)["declarations"] if sensitivity_candidate is not None else None
@@ -264,9 +267,9 @@ def validate_sensitivity_result(result, facts=None, task=None, annotation=None,
                 from skillflow.propagation.facts.ranges import dominates
                 for slot in payload_input_indices(operation["record"]):
                     for data_id in operation["record"]["inputs"][slot]:
-                        candidates = {identity: row for identity, row in sensitivity.items() if row["data_id"] == data_id
-                            and (access_tracker is None or access_tracker.applies_at(
-                                row["declaration_id"], payload["operation_id"], slot, data_id))}
+                        candidates = {identity: row for identity, row in by_data.get(data_id, {}).items()
+                            if access_tracker is None or access_tracker.applies_at(
+                                row["declaration_id"], payload["operation_id"], slot, data_id)}
                         for identity, row in candidates.items():
                             if any(other != identity and dominates(other_row, row)
                                    and (not dominates(row, other_row) or other < identity)
@@ -303,10 +306,8 @@ def validate_sensitivity_result(result, facts=None, task=None, annotation=None,
                     raise ValueError("Sensitivity demand belongs to another receiver or parameter")
             from skillflow.doe.boundaries.comparison import SensitivityEngine
             from skillflow.propagation.backward.overlap import comparison_limitations
-            from skillflow.propagation.backward.assessments import deletable_reduction
-            reduction, assessment_refs = (deletable_reduction(expected_demand,
-                review["operation_id"], review["input_index"], review["data_id"], review["path"])
-                if expected_demand is not None else (None, []))
+            use = review["operation_id"], review["input_index"]
+            reduction, assessment_refs = deletable_reduction(edits.get(use, {}), *use, review["data_id"], review["path"])
             if review.get("assessment_refs", []) != assessment_refs:
                 raise ValueError("Sensitivity input assessment references differ from verified demand material")
             expected_limits = comparison_limitations(row,
@@ -392,4 +393,4 @@ def validate_sensitivity_result(result, facts=None, task=None, annotation=None,
     if expected_exposure is not None and (reference_engine is None or
             canonical_sha256(expected_exposure) != canonical_sha256(exposure_summary(value, reference_engine, expected_demand))):
         raise ValueError("Formal DOE exposure summary differs from the verified evidence")
-    return deepcopy(value)
+    return value

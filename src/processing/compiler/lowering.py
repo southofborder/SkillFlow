@@ -11,7 +11,7 @@ from skillflow.cfg.ir.references import cfg_instructions
 from skillflow.common.llm.recording import canonical_sha256
 from skillflow.common.source.evidence import json_pointer
 from skillflow.common.validation import structural_error
-from skillflow.processing.compiler.choices import _choice_ops, _field_references, _port, _relation_ops
+from skillflow.processing.compiler.choices import _choice_ops, _field_references, _port, _relation_ops, inherited_updates
 from skillflow.processing.compiler.relations import response_rows
 from skillflow.processing.compiler.scope import (
     _invocation_phases, _is_unit, _local_control, _nested_choices, _rename_refs, _scope_unit,
@@ -143,8 +143,10 @@ def _unit(record, ir, locations, evidence, unique, *, direct=False):
             root = roots[0]
             if len(roots) != 1 or root["property"] != "value" or root["depends"] or root["uncertain"]:
                 raise ValueError("Use a single whole copy as the base of an object update")
-            base = resolve(root["copy_from"])
             fields.remove(root)
+            fields = inherited_updates(root["copy_from"], fields)
+            if len(fields) != 1 or fields[0]["path"]:
+                base = resolve(root["copy_from"])
         if base is not None or any("if" in field for field in fields):
             def accept(group, ordinary):
                 emit_fields(group, ordinary, split=True)

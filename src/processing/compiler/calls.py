@@ -472,12 +472,58 @@ def program_transfers(cfg, files):
     return generated
 
 
+def result_merges(cfg, records):
+    """Bind a join of protected results by the exit that defines each port.
+
+    Splitting a producer can reorder the incoming edges. Only a one-to-one
+    correspondence determines a new order. Keep any consumer of the merge.
+    """
+    from skillflow.cfg.ir.references import cfg_instructions
+    from skillflow.processing.assembly.revision import _operations
+
+    instructions = cfg_instructions(cfg)
+    owner = {}
+    for block, body in cfg["blocks"].items():
+        steps = body["instructions"]
+        if steps and (route := steps[-1]["metadata"].get("outcome_dispatch")):
+            source = instructions[route["producer"]]
+            error = source["metadata"].get("throw_output")
+            for out in source["outputs"]:
+                raised = error and error in (out["identifier"], out.get("semantic_name"))
+                target = route["on_throw" if raised else "on_return"]
+                owner[target, out["identifier"]] = block
+    if not owner:
+        return
+    for block, body in cfg["blocks"].items():
+        for ir in body["instructions"]:
+            key = ir["id"]
+            if not ir["metadata"].get("transfer_predecessors") or key not in records:
+                continue
+            ports = {i: owner.get((block, p["identifier"])) for i, p in enumerate(ir["inputs"])
+                     if p["type"] == "result"}
+            if not any(ports.values()):
+                continue
+            row = deepcopy(records[key])
+            for op in _operations(row):
+                if op.get("op") != "merge":
+                    continue
+                incoming = op["incoming"]
+                bound = [ports.get(p["value"].get("index")) if p["value"].get("kind") == "input" else None
+                         for p in incoming]
+                if len(set(bound)) == len(incoming) and set(bound) == {p["predecessor"] for p in incoming}:
+                    for item, pred in zip(incoming, bound):
+                        item["predecessor"] = pred
+            if row != records[key]:
+                yield key, row
+
+
 def instantiate_transfers(value, cfg, *, fixed=()):
     """Instantiate operations, location operands and control targets. Never copy evaluation results."""
     from skillflow.processing.binding import remap_control
     copies = template_instances(cfg)
     if not copies:
-        return value
+        rows = value["ir_semantics"]
+        return {**value, "ir_semantics": {**rows, **dict(result_merges(cfg, rows))}}
     incoming, outgoing = defaultdict(list), defaultdict(list)
     for edge in cfg["edges"]:
         incoming[edge["target_block_id"]].append(edge["source_block_id"])
@@ -543,4 +589,5 @@ def instantiate_transfers(value, cfg, *, fixed=()):
     for key, row in rows.items():
         if key in by_ir and (ids := peers.get(activation(key))):
             bind_evidence(row, ids)
+    rows.update(result_merges(cfg, rows))
     return result

@@ -475,14 +475,11 @@ class SensitivityEngine:
     def solve(self):
         from skillflow.propagation.backward.constraints.preservation import ConstraintAnalysis
         from skillflow.propagation.backward.assessments import (
-            deletable_reduction, derivation_problem_refs,
+            deletable_inputs, deletable_reduction, derivation_problem_refs,
         )
         from types import SimpleNamespace
         from skillflow.propagation.backward.constraints.limits import IngressLimits
-        edits = defaultdict(list)
-        for assessment in self.demand.get("input_assessments", []):
-            if assessment["node_kind"] == "op_input" and any(r["status"] == "deletable" for r in assessment["ranges"]):
-                edits[assessment["operation_id"], assessment["input_index"]].append(assessment)
+        edits = deletable_inputs(self.demand)
         ingress = getattr(self.engine, "ingress_limits", None)
         assessed = getattr(self.engine, "field_constraints", None)
         if assessed is None:
@@ -544,7 +541,7 @@ class SensitivityEngine:
                         for identity in candidates:
                             signal = self.rows[identity]
                             reduction, assessment_refs = deletable_reduction(
-                                {"input_assessments": edits.get((key, slot), ())}, key, slot, data_id, signal["path"])
+                                edits.get((key, slot), {}), key, slot, data_id, signal["path"])
                             local_limits = comparison_limitations(signal, demands, limits, self.diagnostics, problem_refs)
                             if ingress is not None:
                                 local_limits = ingress.filter(local_limits, self.diagnostics, key, slot, data_id,

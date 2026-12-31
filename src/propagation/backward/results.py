@@ -369,9 +369,11 @@ class DemandResult(Strict):
                     raise ValueError("Traceability derivation projection differs")
         diagnostics = {item.id: item for item in self.diagnostics}
         unique([item.id for item in self.diagnostics], "demand diagnostic")
-        if any(row.information_bound for row in self.derivations.values()):
-            _validate_information_bounds({key: row.model_dump(mode="json") for key, row in self.derivations.items()},
-                {key: row.model_dump(mode="json") for key, row in diagnostics.items()}, self.input_contract_review_sha256)
+        bounds = {key: row.model_dump(mode="json") for key, row in self.derivations.items()
+                  if row.information_bound}
+        if bounds:
+            _validate_information_bounds(bounds, {key: row.model_dump(mode="json") for key, row in diagnostics.items()},
+                                         self.input_contract_review_sha256)
         unique([item.id for item in self.input_assessments], "input assessment")
         assessments = {item.id: item for item in self.input_assessments}
         from collections import defaultdict
@@ -511,7 +513,7 @@ def validate_result_shape(value):
     checked = DemandResult.model_validate(value).model_dump(mode="json")
     if checked != value:
         raise ValueError("Demand result must preserve its explicit wire fields")
-    return deepcopy(checked)
+    return checked
 
 
 def validate_result_references(value, facts, targets, *, input_contract_review=None, engine=None, input_edges=None):

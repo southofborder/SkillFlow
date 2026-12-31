@@ -174,6 +174,29 @@ def normalize_choices(ir, segments, arrays, evidence):
     return aliases
 
 
+def negated_condition(block):
+    """The unary expression and its consuming branch must share the source test."""
+    instructions = block["instructions"]
+    if len(instructions) < 2:
+        return None
+    value, branch = instructions[-2:]
+    meta = value.get("metadata", {})
+    span = meta.get("source_span") or {}
+    if not (span.get("file", "").endswith(".py") and span == branch["metadata"].get("source_span")
+            and branch["metadata"].get("branch_test") == {"input_index": 0, "test": "truthy"}
+            and value["opcode"] == "value" and len(value["inputs"]) == len(value["outputs"]) == 1
+            and len(branch["inputs"]) == 1 and value["outputs"][0]["type"] == "result"
+            and value["outputs"][0]["identifier"] == branch["inputs"][0].get("identifier")
+            and re.fullmatch(r"(?:if|elif|while)\s+not\s+[^\W\d]\w*\s*:", meta.get("script_content", "").strip())):
+        return None
+    guard = {"input_index": 0, "path": [], "tests": [{"kind": "python_truthy"}]}
+    choice = conditional_cases("test", guard, {"kind": "literal", "value": False},
+                                {"kind": "literal", "value": True})
+    return value["id"], {"evidences": [{**span, "reason": "Python negation tests the value before branching."}],
+                         "segments": [choice], "output_bindings": [
+                             {"output_index": 0, "value": {"kind": "local", "name": "test"}}]}
+
+
 def branch_transfers(cfg, files=None):
     from skillflow.common.source.signatures import _EXTENSIONS
     arrays = array_results(cfg, files)
@@ -187,6 +210,8 @@ def branch_transfers(cfg, files=None):
         condition = ir["metadata"].get("branch_test")
         if condition is None or ir["opcode"] != "dispatch":
             continue
+        if negated := negated_condition(block):
+            yield negated
         yes, no = outgoing[block_id]
         op = {"op": "branch", "predicate": "selector",
               "input": {"kind": "input", "index": condition["input_index"]},

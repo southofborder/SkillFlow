@@ -197,6 +197,33 @@ def _exception_inputs(blocks, catches):
         outputs.add(name)
 
 
+def _resume_throws(blocks):
+    """A cleanup can raise a new value or resume the original exception.
+
+    Route the latter only when the same handler explicitly binds that
+    value to this predecessor. Bare and escaping throws remain exits.
+    """
+    handlers = defaultdict(set)
+    for block in blocks.values():
+        end = block["exit"]
+        if end["kind"] == "outcome_dispatch":
+            handlers[end["on_return"]].add(end["on_throw"])
+    for ref, targets in handlers.items():
+        if len(targets) != 1 or ref not in blocks:
+            continue
+        target, = targets
+        end = blocks[ref]["exit"]
+        if (end["kind"] != "return" or end.get("metadata", {}).get("completion") != "throw"
+                or len(end["values"]) != 1 or "result" not in end["values"][0]):
+            continue
+        for op in blocks.get(target, {}).get("operations", ()):
+            preds = op.get("metadata", {}).get("transfer_predecessors", ())
+            if len(preds) == len(op["inputs"]) and preds.count(ref) == 1 and (
+                    op["inputs"][preds.index(ref)] == end["values"][0]):
+                blocks[ref]["exit"] = dict(kind="jump", source=end["source"], target=target)
+                break
+
+
 def complete_failure_routes(facts, files):
     """Lower optional on_throw and inferred failure sites in one ordered graph.
 
@@ -294,5 +321,6 @@ def complete_failure_routes(facts, files):
         b["exit"] = {"kind": "outcome_dispatch", "producer": op["ref"], "source": op["source"],
                      "on_return": resume, "on_throw": target}
     _exception_inputs(blocks, catches)
+    _resume_throws(blocks)
     facts["blocks"] = list(blocks.values())
     return moved

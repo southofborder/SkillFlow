@@ -4,7 +4,7 @@ SkillFlow 静态分析同时包含自然语言和程序代码的 Skill。它将�
 
 本版本提供分析器源码、构建配置和自包含测试。在另一台电脑上验证安装只需本页列出的工具。无需模型密钥、业务账户或额外样本。首次下载代码、依赖和工具链需要联网。
 
-0.3.0 补丁修复了合流定位、异常分支、多输出调用和交付契约的几类编译问题，更新了检测结果的展示。用下方的实现指纹核对补丁。原始 `v0.3.0` 标签保留首次发布的代码，供追溯已有实验。
+本次 0.3.0 补丁改进了异常分支和条件合流。传播时按循环分区求不动点，只在已读内容变化时重算相关指令，并保留同一条路径上接收方与载荷的配对。用下方的实现指纹核对补丁。原始 `v0.3.0` 标签保留首次发布的代码，供追溯已有实验。
 
 ## 在另一台 Windows 电脑上安装
 
@@ -74,9 +74,9 @@ $env:SKILLFLOW_LEAN_RENDERER = (Resolve-Path .\src\cfg\lean\.lake\build\bin\skil
 git status --short
 ~~~
 
-- `check_install.py` 核对本地安装位置、295 个实现文件的指纹、TypeScript 语法分析及 Lean 校验器和渲染器。它还用临时构造的输入检查 CLI 准备步骤和 DOE 汇总。末行应为 `PASS  No model or business service was called.`
-- 这份公开测试集应显示 `695 passed`。最后的 `git status --short` 应无输出。
-- 实现指纹为 `938a1e0b0d584fa74efca0135b74681a90c8ea6f1e9600e7058ca40b9d7b6cd5`。它只覆盖运行时代码与工具链描述，和 Git 提交号分别核对。
+- `check_install.py` 核对本地安装位置、296 个实现文件的指纹、TypeScript 语法分析及 Lean 校验器和渲染器。它还用临时构造的输入检查 CLI 准备步骤和 DOE 汇总。末行应为 `PASS  No model or business service was called.`
+- 这份公开测试集应显示 `737 passed`。最后的 `git status --short` 应无输出。
+- 实现指纹为 `750c7448551ab53bd865cf90bbd1c8a550f3a840f7c228b1cc62eebac30e8234`。它只覆盖运行时代码与工具链描述，和 Git 提交号分别核对。
 
 安装验证到此结束。`run` 会提交分析材料给模型，验证环境时无需执行。密钥、输入包及本地输出应在仓库之外单独保管。
 

@@ -6,14 +6,13 @@ _MISSING = object()
 _UNKNOWN = object()
 
 
-def _select_literal(value, path):
+def _select_literal(value, path, *, invalid=_MISSING):
     for step in path:
-        if type(step) is str and type(value) is dict and step in value:
-            value = value[step]
-        elif type(step) is int and type(value) is list and 0 <= step < len(value):
-            value = value[step]
-        else:
+        if type(step) not in (str, int) or type(value) is not (dict if type(step) is str else list):
+            return invalid
+        if (type(step) is str and step not in value) or (type(step) is int and not 0 <= step < len(value)):
             return _MISSING
+        value = value[step]
     return value
 
 
@@ -30,6 +29,8 @@ def _matches(test, value):
     if kind == "js_truthy":
         # All JSON objects and arrays, including empty ones, are truthy in JS.
         return value is not _MISSING and (isinstance(value, (dict, list)) or bool(value))
+    if kind == "python_truthy":
+        return value is not _MISSING and bool(value)
     return {"object": type(value) is dict, "array": type(value) is list,
             "string": type(value) is str, "nonempty_string": type(value) is str and bool(value),
             "null": value is None, "missing": value is _MISSING}[kind]

@@ -10,7 +10,7 @@ Index = Annotated[int, Field(strict=True, ge=0)]
 
 class TypeTest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-    kind: Literal["object", "array", "string", "nonempty_string", "null", "missing", "js_truthy"]
+    kind: Literal["object", "array", "string", "nonempty_string", "null", "missing", "js_truthy", "python_truthy"]
 
 
 class EqualsTest(BaseModel):
@@ -49,6 +49,10 @@ class Selector(BaseModel):
         if len({test.model_dump_json() for test in self.tests}) != len(self.tests):
             raise ValueError("selector.tests must not repeat a test")
         return self
+
+
+def is_truth_test(tests):
+    return len(tests) == 1 and tests[0]["kind"] in {"js_truthy", "python_truthy"}
 
 
 def guard_operand(guard):

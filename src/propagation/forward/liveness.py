@@ -22,6 +22,7 @@ class StateLiveness:
     before: dict[str, frozenset[FlowLocation]]
     after: dict[str, frozenset[FlowLocation]]
     shared_at_entry: dict[str, frozenset[FlowLocation]]
+    passthrough: dict[str, frozenset[FlowLocation]]
 
     @staticmethod
     def project(state, locations):
@@ -225,5 +226,15 @@ def calculate_liveness(cfg, annotation, interpreter, successors, *, initializers
     # history. Keep old storage as evidence until a future read can use it.
     evidence = {b: frozenset(loc for loc in live if loc.kind == "storage" and loc not in consumed[b])
                 for b, live in block_in.items()}
+    # A location may be live past a loop block without being used by the block.
+    # Include the full alias set for any operand, merge, read or write here.
+    passthrough = {}
+    for name, block in blocks.items():
+        touched = set()
+        for ir in block["instructions"]:
+            i = ir["id"]
+            touched.update(uses[i] | definitions[i] | exit_evidence[i] | merge_reads[i])
+        active = {alias for loc in touched if loc.kind == "storage" for alias in interpreter.aliases(loc)}
+        passthrough[name] = frozenset(loc for loc in block_in[name] - active if loc.kind == "storage")
     return StateLiveness(block_in=block_in, edge_in=edge_in, before=before, after=after, shared_at_entry=shared,
-                         evidence_only=evidence)
+                         evidence_only=evidence, passthrough=passthrough)
