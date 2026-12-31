@@ -527,7 +527,7 @@ def _bind_unit_expression(row, supplement, authored):
     if target[1] >= len(row.get("segments", [])):
         return False
     actual = list(refs(expr))
-    if target[1] < len(units) and "inputs" in units[target[1]]:
+    if target[1] < len(units) and units[target[1]].get("inputs") is not None:
         # A unit may take an earlier result as input 0, independent of IR port 0.
         inputs = units[target[1]]["inputs"]
         for ref, _, _ in actual:

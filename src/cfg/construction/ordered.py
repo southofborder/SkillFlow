@@ -6,7 +6,8 @@ identity when a source region is cut at a handler, an acquisition or a call.
 from copy import deepcopy
 
 from skillflow.cfg.construction.facts import instruction_ref
-from skillflow.cfg.construction.calls import local_target
+from skillflow.cfg.construction.calls import _edges, local_target
+from skillflow.cfg.construction.exceptions import _name
 
 
 def _span(value):
@@ -23,11 +24,9 @@ def _locate_transfers(blocks, unlocated):
 
     ends = {b["ref"]: b["exit"] for b in blocks}
     incoming = {}
-    for ref, end in ends.items():
-        for arm in end.get("arms", []):
-            incoming.setdefault(arm["target"], []).append(ref)
-        if end["kind"] == "jump":
-            incoming.setdefault(end["target"], []).append(ref)
+    for block in blocks:
+        for target in _edges(block):
+            incoming.setdefault(target, []).append(block["ref"])
 
     def origin(refs):
         # A single bypass block can be the false arm of several tests.
@@ -190,6 +189,7 @@ def ordered_facts(value, files):
     from skillflow.cfg.construction.arguments import bind_source_arguments
     rows = deepcopy(value["instructions"])
     unlocated = []
+    formals = set()
     catalogue = entry_catalogue(files)
     blocks = []
     current = None
@@ -209,6 +209,8 @@ def ordered_facts(value, files):
                     _header(current, row.get("function", {}), source, files)
                 elif "function" in row:
                     _header(current, row["function"], source, files)
+                if current["operations"]:
+                    formals.add(current["ref"])
                 last = source
                 continue
             if current is None or "exit" in current:
@@ -230,9 +232,20 @@ def ordered_facts(value, files):
     facts = dict(entry=value.get("entry", blocks[0]["ref"]), blocks=blocks)
     bind_source_arguments(blocks, files)
     bind_local_targets(facts, files)
-    split_context_entries(facts)
+    bodies = split_context_entries(facts, formals)
     complete_failure_routes(facts, files)
     complete_python_routes(facts, files)
+    # Re-entry and pure jumps depend on the completed exception edges.
+    from skillflow.cfg.instantiation.activations import _reachable
+    from skillflow.cfg.instantiation.compact_calls import redirect, skip_empty
+    by_ref = {b["ref"]: b for b in facts["blocks"]}
+    for entry, body in bodies.items():
+        for b in _reachable(entry, by_ref):
+            redirect(b["exit"], entry, body)
+    if any(b["exit"]["kind"] == "jump" and not b["exit"].get("source") for b in facts["blocks"]):
+        skip_empty(by_ref, {facts["entry"]}, unlocated_only=True)
+        facts["blocks"] = list(by_ref.values())
+        _locate_transfers(facts["blocks"], [])
     bind_versions(facts["blocks"], infer_updates(facts["blocks"], files))
     carry_loop_values(facts)
     return facts
@@ -304,41 +317,77 @@ def bind_local_targets(facts, files):
             op.update(local_entry=target, opcode="call")
 
 
-def split_context_entries(facts):
+def _acquisitions(block, occupied):
+    """A context operand is read at its use, never before the branch that chose it."""
+    for row in [*block["operations"], block["exit"]]:
+        if row.get("opcode") != "receive" and not row.get("metadata", {}).get("transfer_predecessors"):
+            inputs = row.get("inputs", row.get("conditions", row.get("values", ())))
+            ports = [i for i, arg in enumerate(inputs) if "context_key" in arg]
+            if ports:
+                origin = instruction_ref(block["ref"], row.get("ref"))
+                name = _name(occupied, block["ref"] + ".receive")
+                occupied.add(name)
+                keys, results = [], []
+                for i in ports:
+                    result = _name(occupied, f"{name}.{i}")
+                    occupied.add(result)
+                    keys.append(inputs[i])
+                    results.append(result)
+                    inputs[i] = {"result": result}
+                yield dict(ref=name, opcode="receive", inputs=keys, outputs=results,
+                           source=row["source"], metadata={"origin_ref": origin})
+        if "ref" in row:
+            yield row
+
+
+def split_context_entries(facts, formals):
     """Keep raw context ports at dedicated entry sites required by the IR.
 
     Reads and responses are recorded by the operation that obtains them.
     They do not interrupt a straight line. The tail owns the original exit.
     """
-    tails, blocks = {}, []
-    occupied = {b["ref"] for b in facts["blocks"]}
+    tails, bodies, blocks = {}, {}, []
+    original = {b["ref"]: b for b in facts["blocks"]}
+    occupied = {name for b in original.values() for op in b["operations"]
+                for name in [op["ref"], *op["outputs"]]}
+    labels = set(original)
+    # A call enters through the formal ports. An internal backedge enters the
+    # first executable instruction, without rebinding those ports.
+    targets = {t for b in original.values() for t in _edges(b)}
+    targets.update(o["metadata"].get("on_throw") for b in original.values() for o in b["operations"])
+    loops = {ref for ref in targets & labels if "function" in original[ref]}
     for b in facts["blocks"]:
         ref = b["ref"]
         if b["source_kind"] != "normal":
             blocks.append(b)
             continue
         groups = []
-        for op in b["operations"]:
-            kind = ("context" if op["opcode"] == "receive" and op["inputs"] and
-                    all("context_key" in x for x in op["inputs"]) else "normal")
+        for op in _acquisitions(b, occupied):
+            kind = "context" if op["opcode"] == "receive" else "normal"
             if not groups or groups[-1][0] != "normal" or kind != "normal":
                 groups.append((kind, []))
             groups[-1][1].append(op)
+        if "function" in b and ref not in formals and (ref in loops or groups and groups[0][0] == "context"):
+            groups.insert(0, ("normal", []))
+        if ref in loops and len(groups) == 1:
+            groups.append(("normal", []))
         if len(groups) < 2:
             if groups:
-                b["source_kind"] = groups[0][0]
+                b["source_kind"], b["operations"] = groups[0]
             blocks.append(b)
             continue
         end = b["exit"]
         end.setdefault("metadata", {}).setdefault("origin_ref", instruction_ref(ref))
         for i, (kind, ops) in enumerate(groups):
             if i:
-                name = f"{ref}.part{i}"
-                while name in occupied:
-                    name += "_"
-                occupied.add(name)
-                blocks[-1]["exit"] = dict(kind="jump", target=name, source=blocks[-1]["operations"][-1]["source"],
-                                          metadata={"origin_ref": "/synthetic/" + name})
+                name = _name(labels, f"{ref}.part{i}")
+                labels.add(name)
+                if i == 1 and ref in loops:
+                    bodies[ref] = name
+                previous = blocks[-1]
+                span = (previous["operations"][-1] if previous["operations"] else previous["function"])["source"]
+                previous["exit"] = dict(kind="jump", target=name, source=span,
+                                        metadata={"origin_ref": "/synthetic/" + name})
                 b = dict(ref=name, exit=end)
             b.update(operations=ops, source_kind=kind)
             blocks.append(b)
@@ -349,6 +398,7 @@ def split_context_entries(facts):
             if preds := meta.get("transfer_predecessors"):
                 meta["transfer_predecessors"] = [tails.get(p, p) for p in preds]
     facts["blocks"] = blocks
+    return bodies
 
 def entry_catalogue(files):
     from skillflow.common.source.typescript import source_facts

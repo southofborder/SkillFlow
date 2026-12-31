@@ -1,7 +1,7 @@
 """Shared instructions and section order across source-based requests."""
 from __future__ import annotations
 
-from skillflow.common.source.packet import render_source
+from skillflow.common.source.packet import render_source, shared_source
 
 
 PRE_SUBMIT_CHECK = ("Before submitting, check this response against the supplied source and this stage's contract. "
@@ -34,11 +34,30 @@ def _pre_submit(output, owner, enabled):
 
 
 def _render(role, previous, global_requirements, packet, output):
-    return "\n\n".join(("STEP RESPONSIBILITY\n" + role,
-                         "PREVIOUS WORK\n" + previous,
-                         "GLOBAL REQUIREMENTS AND LIMITATIONS\n" + global_requirements,
-                         "RELATED SOURCE\n" + render_source(packet),
-                         "OUTPUT REQUIREMENTS\n" + output))
+    from skillflow.common.llm.cli import ENVELOPE, MAX_INPUT_CHARS
+
+    prefix = "\n\n".join(("STEP RESPONSIBILITY\n" + role,
+                           "PREVIOUS WORK\n" + previous,
+                           "GLOBAL REQUIREMENTS AND LIMITATIONS\n" + global_requirements,
+                           "RELATED SOURCE\n"))
+    suffix = "\n\nOUTPUT REQUIREMENTS\n" + output
+    source = render_source(packet)
+    if len(ENVELOPE) + len(prefix) + len(source) + len(suffix) > MAX_INPUT_CHARS:
+        source = min(source, shared_source(packet), key=len)
+    return prefix + source + suffix
+
+
+def fit_correction(prompt, files):
+    """A correction can cross the limit even if the initial prompt fitted."""
+    from skillflow.common.llm.cli import ENVELOPE, MAX_INPUT_CHARS
+    from skillflow.common.source.packet import source_packet
+
+    if not files or len(ENVELOPE) + len(prompt) <= MAX_INPUT_CHARS:
+        return prompt
+    packet = source_packet(files)
+    full = render_source(packet)
+    source = min(full, shared_source(packet), key=len)
+    return prompt.replace("\n\nRELATED SOURCE\n" + full, "\n\nRELATED SOURCE\n" + source, 1)
 
 
 def _working_documents(documents, required):

@@ -263,6 +263,16 @@ class Client:
         if type(prompt) is not str or not prompt.strip():
             raise ValueError("The CLI requires one nonempty prompt")
         key, logical_call = self._call_key(prompt)
+        limit = MAX_INPUT_CHARS - len(ENVELOPE)
+        if len(prompt) > limit and self.directory.name == "task-correspondence":
+            from skillflow.task.correspondence.batches import batches, combine
+            parts = batches(prompt, limit)
+            if parts:
+                return combine(self._submit(part, f"{key}/part-{i:03d}", logical_call)
+                               for i, part in enumerate(parts, 1))
+        return self._submit(prompt, key, logical_call)
+
+    def _submit(self, prompt, key, logical_call):
         target, delivery = self.directory / key, ENVELOPE + prompt
         identity = {"identity": IDENTITY, "logical_call": logical_call,
                     "core_sha256": _digest(prompt), "delivery_sha256": _digest(delivery),

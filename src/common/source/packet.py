@@ -1,6 +1,7 @@
 """Exact frozen-source selection, without inferred semantic connections."""
 from collections.abc import Mapping
 from copy import deepcopy
+import json
 import re
 
 from skillflow.common.source.evidence import extract_source_lines, source_lines, validate_source_ref
@@ -53,6 +54,29 @@ def render_source(packet):
         parts.append(f"\nSOURCE {span['file']}:{span['start_line']}-{span['end_line']}\n" +
                      "".join(f"{number}: {line}" for number, line in enumerate(
                          source_lines(span["text"]), span["start_line"])))
+    return "\n".join(parts)
+
+
+def shared_source(packet):
+    """Share only identical complete texts. Paths and physical lines stay independent."""
+    if packet["unreferenced_ranges"]:
+        return render_source(packet)
+    texts = {row["file"]: row["text"] for row in packet["ranges"]}
+    paths = {}
+    for row in packet["files"]:
+        paths.setdefault(texts.get(row["file"], ""), []).append(row["file"])
+    parts = [
+        "SOURCE [paths,physical line count,body character count] gives identical text for each "
+        "listed file. Resolve each path and relative reference independently. Numbered lines "
+        "start with N: followed immediately by source text. Blank lines have no prefix."
+    ]
+    parts.extend("Selection note: " + note for note in packet.get("selection_notes", []))
+    for text, names in paths.items():
+        lines = source_lines(text)
+        body = "".join(f"{i}:{line}" if line.strip() else line
+                       for i, line in enumerate(lines, 1))
+        header = json.dumps([names, len(lines), len(body)], ensure_ascii=False, separators=(",", ":"))
+        parts.append(f"SOURCE {header}\n{body}")
     return "\n".join(parts)
 
 

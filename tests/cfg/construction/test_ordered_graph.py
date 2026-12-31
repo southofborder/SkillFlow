@@ -172,10 +172,11 @@ def test_structural_origin_does_not_join_unrelated_files():
     assert [d["path"] for d in exc.value.diagnostics] == ["/instructions/8/source"]
 
 
-def test_simple_except_routes_the_same_exception_across_inlined_calls():
+@pytest.mark.parametrize("catch", ["except ValueError:", "except:"])
+def test_simple_except_routes_the_same_exception_across_inlined_calls(catch):
     f = "skill/library.py"
     files = {f: ("def attempt():\n    try:\n        return read()\n    except Exception:\n        pass\n    return\n\n"
-                 "def main():\n    try:\n        return attempt()\n    except ValueError:\n        return 0\n")}
+                 f"def main():\n    try:\n        return attempt()\n    {catch}\n        return 0\n")}
     rows = [
         dict(label="caller", function=dict(public=True), source=[f, 8]),
         dict(ref="invoke", inputs=[], outputs=["answer"], source=[f, 10], local_entry="inner", on_throw="failed"),
@@ -191,6 +192,15 @@ def test_simple_except_routes_the_same_exception_across_inlined_calls():
     graph, proc = compile_rules(files, rows, make)
     instructions = list(cfg_instructions(graph).values())
     caught = [ir for ir in instructions if ir["opcode"] == "python_handler_merge"]
+    if catch == "except:":
+        # Only the inner clause tests an exception. The caller just returns 0.
+        assert len(caught) == 1
+        assert not any(ir["opcode"] == "local_return" and ir["metadata"].get("completion") == "throw"
+                       for ir in instructions)
+        escape = next(e for e in graph["edges"] if e.get("condition_text") == "does not match Python handler")
+        target = graph["blocks"][escape["target_block_id"]]["instructions"][0]
+        assert target["opcode"] == "return" and target["inputs"][0]["literal_value"] == 0
+        return
     assert len(caught) == 2
     thrown, = [ir for ir in instructions if ir["opcode"] == "local_return" and ir["metadata"].get("completion") == "throw"]
     assert any(ir["inputs"] == thrown["outputs"] for ir in caught)

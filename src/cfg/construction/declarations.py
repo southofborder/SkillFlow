@@ -168,5 +168,10 @@ def check_definitions(raw, files, definitions, sites, slots, gaps):
                     # A bare propagation exit gets its actual raised value from
                     # the protected producer in connect_exception_values().
                     if len(values) > 1 or (kind == "return" and used and not values):
+                        message = (f"Return only the single {kind} value actually consumed by the caller."
+                                   if values else
+                                   f"The caller uses a result of {target} missing on this path. Check whether "
+                                   "this path reaches that use. Preserve the actual result or guard the continuation. "
+                                   "Do not invent a substitute result or an exception.")
                         _add_gap(raw, slots, gaps, "local_call_binding", ("blocks", indices[ref], "exit", "values"),
-                                 f"Supply one {kind} value on this exit for its caller.")
+                                 message)

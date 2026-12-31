@@ -34,8 +34,9 @@ name. Each ref needs "source":["skill/path.ext",firstLine,lastLine] (last option
 3. {"ref":"make","inputs":["p",{"literal":3}],"outputs":["packet"],"source":["skill/main.md",6]}
    is an ordinary source operation. Use a distinct local ref per action. Always expose all actual
    inputs in evaluation order including constants. A resource {"external_resource":"storage"}
-   identifies a location, never its contents. For explicit user input during execution use
-   {"context_key":"customer"} and give the acquired value a fresh result. A zero-input or
+   identifies a location, never its contents. Use {"context_key":"customer"} at the actual
+   read, including beside other operands. Each occurrence reads afresh. To reuse one answer,
+   name its result and pass that result. A zero-input or
    effect-only operation uses [] on that side. Separate independently observable actions, separate
    serialization and file write, request and later projection, construction and cache write.
    Group pure same-path computations with private intermediates when their value dependencies suffice.
@@ -72,14 +73,16 @@ name. Each ref needs "source":["skill/path.ext",firstLine,lastLine] (last option
    and the exit, and use {"jump":"label"} to transfer control.
 6. {"ref":"merge","inputs":[{"from":"left","result":"x"},{"from":"right","result":"y"}],
    "outputs":["chosen"],"source":["skill/main.md",9]} selects one value at a join. Use actual
-   incoming region labels, including seed and loop backedge.
+   incoming region labels, including seed and loop backedge. A backedge can supply the
+   preceding iteration's update. Loop over the check, not a one-time action preceding it.
 7. {"return":["answer"],"source":["skill/main.md",9]} or {"throw":["error"],"source":["skill/main.md",10]}.
    Use [] if no value. End each function explicitly. Use on_throw:"handlerLabel" on a protected
    operation for a handler, error:"errorResult" if consumed. Keep error out of normal outputs.
    On failure, nested calls propagate to the nearest applicable handler. Use on_throw:"propagate"
    for a source failure not covered by automatic routes. Program routes identifiable external await,
    constructors and interrupting resource actions. Represent cleanup on each applicable exit.
-   No artificial failure Boolean or error payload. For a shared catch that consumes an error, use
+   No artificial failure Boolean or error payload. A catch with no work can target its
+   actual continuation directly. For a shared catch that consumes an error, use
    distinct error outputs per failing site and merge them at the handler using form 6. If only one
    operation can produce a particular exception, use its error directly. An unhandled throw that
    exits the function uses throw. A caught explicit throw transfers to its handler.
@@ -99,8 +102,11 @@ name. Each ref needs "source":["skill/path.ext",firstLine,lastLine] (last option
    Results are local to an entry. Read shared bindings at use sites instead of referring to a
    result of another independent entry.
    Keep prose workflows and script-only capabilities in separate public definitions. Do not add
-   calls from the module to independent exports. Use the original operand count and return only
-   the actual value of each function (one result or none). Empty arrays are values, e.g. [{"literal":[]}].
+   calls from the module to independent exports. Preserve arity and return the actual result
+   (one or none). Empty arrays are values, e.g. [{"literal":[]}].
+   If a workflow must stop, decline or ask, keep that action and end the affected path.
+   Only continue when the source permits it. Consume a result only on paths that produce it.
+   Put the guard at the caller when needed. Never invent a result or throw just to fill a port.
 """ + ACTIONS
 
 

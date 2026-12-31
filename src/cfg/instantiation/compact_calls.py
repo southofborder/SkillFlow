@@ -65,31 +65,40 @@ def join_argument_branches(blocks, files, owners):
         outputs.update(names.values())
 
 
-def _skip_empty(blocks, roots):
-    """Bypass an empty arm without collapsing two different arms onto the same edge."""
-    previous = {}
+def redirect(end, old, new):
+    for field in ("target", "on_return", "on_throw"):
+        if end.get(field) == old:
+            end[field] = new
+    for arm in end.get("arms", []):
+        if arm["target"] == old:
+            arm["target"] = new
+
+
+def skip_empty(blocks, roots, *, unlocated_only=False):
+    """Bypass an empty arm, keeping distinct outcomes and predecessor selection."""
+    previous = {ref: [] for ref in blocks}
     for ref, b in blocks.items():
         for target in _edges(b):
-            previous[target] = ref if target not in previous else None
+            if target in previous:
+                previous[target].append(ref)
     for ref, b in list(blocks.items()):
-        parent = previous.get(ref)
+        parents = previous[ref]
         end = b["exit"]
-        if (not parent or ref in roots or b["operations"] or b["source_kind"] != "normal"
+        if (not parents or ref in roots or b.get("function") or b["operations"] or b["source_kind"] != "normal"
+                or unlocated_only and end.get("source")
                 or end["kind"] != "jump" or b.get("constraints") or end.get("constraints")):
             continue
         target = end["target"]
-        if target == parent or target in _edges(blocks[parent]) or target not in blocks:
+        if (target not in blocks or target == ref or target in parents
+                or len(parents) > 1 and (end.get("source") or _selects_predecessor(blocks[target]))
+                or any(target in _edges(blocks[p]) for p in parents)):
             continue
-        incoming = blocks[parent]["exit"]
-        for field in ("target", "on_return", "on_throw"):
-            if incoming.get(field) == ref:
-                incoming[field] = target
-        for arm in incoming.get("arms", []):
-            if arm["target"] == ref:
-                arm["target"] = target
-        if previous.get(target) == ref:
-            previous[target] = parent
-        move_loop_predecessor(blocks, ref, parent)
+        for parent in parents:
+            redirect(blocks[parent]["exit"], ref, target)
+        previous[target].remove(ref)
+        previous[target].extend(parents)
+        if len(parents) == 1:
+            move_loop_predecessor(blocks, ref, parents[0])
         del blocks[ref]
 
 
@@ -97,7 +106,7 @@ def collapse_bridges(blocks, roots, *, ordered=False, published=()):
     """Elide compiler jumps inside a straight line, preserving source ops and transfer identities."""
     roots = set(roots).union(published)
     if ordered:
-        _skip_empty(blocks, roots)
+        skip_empty(blocks, roots)
     incoming = _incoming(blocks)
     for ref in list(blocks):
         b = blocks.get(ref)

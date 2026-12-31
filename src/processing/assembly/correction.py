@@ -32,6 +32,7 @@ def _records(kind, candidate):
 @dataclass
 class FragmentCorrectionStrategy:
     kind: str
+    files: dict | None = None
     identity: str = field(init=False)
     selected: dict = field(default_factory=dict, init=False)
     processing_scope: dict | None = field(default=None, init=False)
@@ -62,6 +63,10 @@ class FragmentCorrectionStrategy:
         return bool(scope["records"] or scope["coverage_slots"] or scope["field_slots"] or scope.get("insertion_points"))
 
     def build_prompt(self, base_prompt, candidate, diagnostics):
+        from skillflow.common.llm.instructions import fit_correction
+        return fit_correction(self._prompt(base_prompt, candidate, diagnostics), self.files)
+
+    def _prompt(self, base_prompt, candidate, diagnostics):
         from skillflow.common.llm.structural_correction import correction_base_prompt, correction_prompt
         from skillflow.common.llm.prompt_format import compact_json
 

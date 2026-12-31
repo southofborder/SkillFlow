@@ -54,7 +54,7 @@ def bind_runtime_operands(unit, ir, files, locations):
     if not resources:
         return
     span = source_span(ir)
-    ports = list(unit.get("inputs", range(len(ir["inputs"]))))
+    ports = list(unit["inputs"] if unit.get("inputs") is not None else range(len(ir["inputs"])))
     if any(isinstance(p, dict) and "source" in p for p in ports):
         return  # Preserve an already explicit acquisition.
     for read in source_facts(files).get("runtime_reads", ()):
@@ -77,7 +77,7 @@ def refine_member_expressions(unit, ir, files):
     span = source_span(ir)
     if not span or ir["opcode"] != "value" or len(ir["inputs"]) != 2 or unit.get("effects"):
         return
-    if unit.get("inputs", [0, 1]) != [0, 1]:
+    if unit.get("inputs") not in (None, [0, 1]):
         return
     for row in unit["relations"]:
         if not isinstance(row, dict) or len(row.get("path") or []) != 1 or row.get("uncertain") or row.get("needs"):

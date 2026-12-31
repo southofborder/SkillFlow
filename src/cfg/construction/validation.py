@@ -150,14 +150,16 @@ class GraphFactsCorrection:
 
     def build_prompt(self, base_prompt, candidate, diagnostics):
         if ordered := _ordered(candidate):
+            from skillflow.common.llm.instructions import fit_correction
             from skillflow.common.llm.prompt_format import compact_json
-            return (base_prompt + "\nCORRECTION ONLY. Previous entry " + compact_json(ordered.get("entry"))
+            prompt = (base_prompt + "\nCORRECTION ONLY. Previous entry " + compact_json(ordered.get("entry"))
                 + ". Numbered rows [index,row]\n" + compact_json(list(enumerate(ordered["instructions"])))
                 + "\nDiagnostics\n" + compact_json(diagnostics)
                 + '\nReturn only {"edits":[{"index":2,"rows":[...]}],"append":[]}. '
                 "Each edit replaces exactly one ORIGINAL index with zero or more complete rows. "
                 "Change only the reported faults and their direct dependencies. Preserve unchanged rows by omission. "
                 "Append missing definitions in append. If the entry label itself is invalid also supply entry.")
+            return fit_correction(prompt, self.files)
         from skillflow.cfg.construction.prompts import build_graph_updates_prompt
         plan = self._plan(candidate)["plan"]
         prompt = build_graph_updates_prompt(files=self.files, plan=plan, revision_slots=False)

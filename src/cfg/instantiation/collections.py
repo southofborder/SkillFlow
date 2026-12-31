@@ -85,12 +85,23 @@ def _declared_updates(blocks, back, header, seed_block, exit_block, files):
 
 
 def carry_loop_values(facts):
-    """A merge can select its previous value on a back edge. Make the
-    edge's identity transfer explicit so the header never reads itself.
-    """
+    """A merge selects the previous iteration's value on a backedge.
+    Transfer it there when its producer occurs at or after the merge."""
     from skillflow.cfg.construction.exceptions import _name
+    from skillflow.cfg.instantiation.compact_calls import redirect, _selects_predecessor
 
     blocks = {b["ref"]: b for b in facts["blocks"]}
+    # A direct self edge needs the same place for a version transfer as a
+    # backedge through a separate continuation. Never repeat the update.
+    for header, b in list(blocks.items()):
+        end = b["exit"]
+        if header in _edges(b) and _selects_predecessor(b):
+            ref = _name(blocks, header + ".back")
+            redirect(end, header, ref)
+            blocks[ref] = dict(ref=ref, source_kind="normal", operations=[],
+                               exit=dict(kind="jump", target=header, source=end["source"]))
+            facts["blocks"].append(blocks[ref])
+            move_loop_predecessor(blocks, header, ref)
     incoming = defaultdict(list)
     for ref, block in blocks.items():
         for target in _edges(block):
@@ -98,19 +109,25 @@ def carry_loop_values(facts):
     entries = {r for r, b in blocks.items() if not incoming[r] or b.get("function")} | {facts["entry"]}
     names = {n for b in blocks.values() for op in b["operations"] for n in [op["ref"], *op["outputs"]]}
     for header, block in blocks.items():
-        for op in block["operations"]:
+        producers = {out: i for i, row in enumerate(block["operations"]) for out in row["outputs"]}
+        for i, op in enumerate(block["operations"]):
             preds = op.get("metadata", {}).get("transfer_predecessors")
             if (not preds or len(op["outputs"]) != 1 or len(preds) < 2
                     or sorted(preds) != sorted(incoming[header])):
                 continue
-            value, = op["outputs"]
             for pred, arg in zip(preds, op["inputs"]):
-                if arg.get("result") != value or pred == header:
+                value = arg.get("result")
+                if producers.get(value, -1) < i:
                     continue
                 # Reaching this exit must require passing through the header.
                 parents = _walk(pred, incoming, {header})
                 if entries & parents or not any(header in incoming[p] for p in parents):
                     continue
+                producer, end = block["operations"][producers[value]], block["exit"]
+                if end.get("producer") == producer["ref"]:
+                    thrown = producer["metadata"].get("throw_output") == value
+                    if end["on_return" if thrown else "on_throw"] in parents:
+                        continue  # The version is absent on this outcome.
                 previous = blocks[pred]
                 name = _name(names, value + ".carried")
                 names.add(name)

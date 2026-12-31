@@ -62,9 +62,13 @@ def handler_transfers(cfg, files):
         record(merge, merged(block), {"kind": "local", "name": "exception"})
         record(end, {"op": "branch", "input": {"kind": "input", "index": 0}, "predicate": "selector",
                      "selector": typed, "true_target": targets[MATCH], "false_target": targets[BYPASS]})
-        bind = blocks[targets[MATCH]]["instructions"][0]
         outer = blocks[targets[BYPASS]]
         first = outer["instructions"][0]
+        path = end["metadata"].get("call_path", [])
+        if first["metadata"].get("call_path", [])[:len(path)] != path:
+            # The caller handles failure by control alone. Its continuation
+            # belongs to the caller and need not read the thrown value.
+            continue
         if (first["opcode"] == "local_return" and first["metadata"].get("completion") == "throw"
                 and merge["outputs"][0] in first["inputs"]):
             continue  # The inlined return already selects the exception on this edge.
@@ -77,6 +81,7 @@ def handler_transfers(cfg, files):
             # A real handler body can perform arbitrary source effects, including a
             # combined caught binding and output. Its processing remains source-owned.
             continue
+        bind = blocks[targets[MATCH]]["instructions"][0]
         if bind["inputs"] != merge["outputs"] or len(bind["outputs"]) != 1:
             raise ValueError("Python handler binding must forward the selected exception")
         record(bind, value={"kind": "input", "index": 0})

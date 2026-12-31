@@ -205,6 +205,7 @@ def _correction_strategy(kind, context=None):
             return None
         from skillflow.processing.assembly.correction import fragment_correction_strategy
         strategy = fragment_correction_strategy(FRAGMENT_KINDS[kind])
+        strategy.files = (context or {}).get("files")
         if strategy.kind == "processing" and context and "cfg" in context:
             from skillflow.cfg.ir.references import cfg_instructions
             strategy.instruction_ids = set(cfg_instructions(context["cfg"]))
